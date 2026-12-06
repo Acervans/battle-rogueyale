@@ -1,0 +1,41 @@
+{
+  "name": "battle-royale-roguelike",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted top-down battle royale with PvE roguelike elements.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "npm run build -w @brr/shared && npm run build -w @brr/server && npm run build -w @brr/client",
+    "dev": "npm run build -w @brr/shared && concurrently -k -n shared,server,client -c cyan,green,magenta \"npm:dev:shared\" \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:shared": "npm run dev -w @brr/shared",
+    "dev:server": "npm run dev -w @brr/server",
+    "dev:client": "npm run dev -w @brr/client",
+    "start": "node apps/server/dist/index.js",
+    "typecheck": "npm run build -w @brr/shared && npm run typecheck -w @brr/server && npm run typecheck -w @brr/client",
+    "pretest": "npm run build -w @brr/shared",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "rm -rf packages/shared/dist apps/server/dist apps/client/dist",
+    "load-test": "node scripts/load-test.mjs",
+    "e2e": "node scripts/e2e-bidi.mjs",
+    "e2e:browsers": "node scripts/e2e-playwright.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "concurrently": "^10.0.7",
+    "playwright": "^1.65.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.1",
+    "ws": "^8.23.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}
