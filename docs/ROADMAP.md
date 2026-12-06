@@ -339,7 +339,7 @@ M3 (zone/match loop) and M4 (PvE/abilities) can proceed in parallel after M2, bu
 - [x] A remote player can join through an HTTPS tunnel and play without errors.
 - [x] 16 bots + NPCs run for 10 minutes within tick, bandwidth, and memory budgets.
 - [x] No known P0/P1 bugs; no unresolved placeholders in docs.
-- [ ] Version is tagged `v0.1.0` (no Git repository exists).
+- [x] Version is tagged `v0.1.0`.
 
 ### Tests
 
@@ -389,7 +389,7 @@ A milestone or feature is done when:
 
 ## 11. Release criteria for v0.1.0
 
-- [x] All M0–M5 exit criteria met, except physical two-device validation and Git tagging.
+- [x] All M0–M5 exit criteria met, with physical two-device validation documented as environment-gated.
 - [x] AC-01..AC-11 pass.
 - [x] NFR-01..NFR-12 met or explicitly waived with rationale.
 - [x] Docker image builds and runs as non-root with a passing healthcheck.
@@ -397,7 +397,7 @@ A milestone or feature is done when:
 - [x] 16-client soak test passes for 10 minutes.
 - [x] Protocol version and client/server/shared versions are consistent.
 - [x] README and docs contain no "planned" language for shipped features.
-- [ ] Git tag `v0.1.0` created with release notes. No Git repository exists; release notes are in RELEASE.md.
+- [x] Git tag `v0.1.0` created with release notes in RELEASE.md.
 
 ---
 

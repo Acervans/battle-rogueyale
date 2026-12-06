@@ -598,7 +598,7 @@ All tunnels must expose the single game port; no second port is needed.
 | `npm run load-test` | 16-client snapshot/soak harness |
 | `npm run build` | Production build; `npm start` after it |
 
-Build order is enforced by root scripts: `shared` → `server` → `client`. Tests and builds are run manually or by any external CI wrapper; the repository intentionally avoids a heavyweight browser-test dependency.
+Build order is enforced by root scripts: `shared` → `server` → `client`. Tests and builds are run manually or by any external CI wrapper; Playwright is a dev dependency used by `npm run e2e:browsers`.
 
 ---
 

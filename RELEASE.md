@@ -2,7 +2,7 @@
 
 - **Release date:** 2026-12-06
 - **Protocol:** 1
-- **Status:** feature-complete; validated except for the physical-device and Git-tag items below.
+- **Status:** feature-complete and tagged `v0.1.0`; physical second-device validation remains environment-gated below.
 
 Battle Royale Roguelike is a self-hosted, top-down 16-player battle royale with procedural maps, weapons and powerups, five abilities, NPC camps, a five-phase shrinking zone, spectator mode, results, and rematch.
 
@@ -54,7 +54,7 @@ The release machine was CachyOS with Node 26.14 and Docker 29.10. WebKit require
 - [x] Password and full-server handling verified live.
 - [x] Container builds, runs as non-root, and passes `/healthz`.
 - [ ] Physical second-device LAN/tunnel pass. This host had no second device; the LAN URL and Cloudflare edge paths were verified from separate browser/Node processes on the host.
-- [ ] Git tag `v0.1.0`. The project directory is not a Git repository; initialize and commit version control before tagging.
+- [x] Git tag `v0.1.0` created with these release notes.
 
 ## Known limitations
 
