@@ -35,6 +35,7 @@ export interface RemovePlayerResult {
 interface LobbyOptions {
   minPlayers: number;
   maxPlayers: number;
+  bots?: number;
   now?: () => number;
 }
 
@@ -44,6 +45,7 @@ export class Lobby {
   private readonly minPlayers: number;
   private readonly maxPlayers: number;
   private readonly now: () => number;
+  private configuredBotCount: number;
   private nextPlayerId = 1;
   private currentHostId: number | null = null;
   private currentMatchState: MatchState = "lobby";
@@ -52,6 +54,7 @@ export class Lobby {
   constructor(options: LobbyOptions) {
     this.minPlayers = options.minPlayers;
     this.maxPlayers = options.maxPlayers;
+    this.configuredBotCount = options.bots ?? 0;
     this.now = options.now ?? Date.now;
   }
 
@@ -67,9 +70,25 @@ export class Lobby {
     return this.currentHostId;
   }
 
+  get botCount(): number {
+    return this.configuredBotCount;
+  }
+
+  get maxBots(): number {
+    return Math.max(0, this.maxPlayers - 1);
+  }
+
+  get effectiveBotCount(): number {
+    return Math.min(this.configuredBotCount, Math.max(0, this.maxPlayers - this.connectedCount()));
+  }
+
   get canStart(): boolean {
     if (this.currentMatchState !== "lobby" || this.currentHostId === null) return false;
-    return this.connectedCount() >= this.minPlayers;
+    return this.connectedCount() + this.effectiveBotCount >= this.minPlayers;
+  }
+
+  setBotCount(count: number): void {
+    this.configuredBotCount = Math.max(0, Math.min(this.maxBots, Math.trunc(count)));
   }
 
   addPlayer(rawName: string): AddPlayerResult {
@@ -187,6 +206,8 @@ export class Lobby {
       hostId: this.currentHostId,
       minPlayers: this.minPlayers,
       maxPlayers: this.maxPlayers,
+      bots: this.botCount,
+      maxBots: this.maxBots,
       canStart: this.canStart,
       countdownEndsAt: this.currentCountdownEndsAt,
       players,

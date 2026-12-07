@@ -93,6 +93,50 @@ describe("Lobby", () => {
     expect(lobby.canStart).toBe(false);
   });
 
+  it("lets the host add bots to fill the minimum and clamps to available slots", () => {
+    const lobby = createLobby(4);
+    lobby.addPlayer("Ada");
+    expect(lobby.canStart).toBe(false);
+    expect(lobby.botCount).toBe(0);
+    expect(lobby.maxBots).toBe(3);
+
+    lobby.setBotCount(2);
+    expect(lobby.botCount).toBe(2);
+    expect(lobby.canStart).toBe(true);
+
+    lobby.addPlayer("Bob");
+    lobby.addPlayer("Cid");
+    lobby.addPlayer("Dee");
+    expect(lobby.effectiveBotCount).toBe(0);
+
+    lobby.setBotCount(99);
+    expect(lobby.botCount).toBe(3);
+    expect(lobby.snapshot(1_000).bots).toBe(3);
+    expect(lobby.snapshot(1_000).maxBots).toBe(3);
+
+    lobby.setBotCount(-4);
+    expect(lobby.botCount).toBe(0);
+  });
+
+  it("uses the configured bot count and fills remaining match slots", () => {
+    const lobby = new Lobby({ minPlayers: 2, maxPlayers: 4, bots: 3 });
+    expect(lobby.botCount).toBe(3);
+    expect(lobby.canStart).toBe(false);
+
+    lobby.addPlayer("Ada");
+    expect(lobby.canStart).toBe(true);
+    expect(lobby.effectiveBotCount).toBe(3);
+
+    lobby.addPlayer("Bob");
+    expect(lobby.effectiveBotCount).toBe(2);
+
+    lobby.addPlayer("Cid");
+    expect(lobby.effectiveBotCount).toBe(1);
+
+    lobby.addPlayer("Dee");
+    expect(lobby.effectiveBotCount).toBe(0);
+  });
+
   it("finds players by session token and removes tokens on leave", () => {
     const lobby = createLobby();
     const added = lobby.addPlayer("Ada");
@@ -114,6 +158,8 @@ describe("Lobby", () => {
     expect(snapshot.hostId).toBe(1);
     expect(snapshot.minPlayers).toBe(2);
     expect(snapshot.maxPlayers).toBe(4);
+    expect(snapshot.bots).toBe(0);
+    expect(snapshot.maxBots).toBe(3);
     expect(snapshot.canStart).toBe(true);
     expect(snapshot.countdownEndsAt).toBeNull();
     expect(snapshot.players).toEqual([

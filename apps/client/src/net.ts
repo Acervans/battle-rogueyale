@@ -153,6 +153,10 @@ export class GameClient {
     return this.send({ type: "start_match" });
   }
 
+  setBots(count: number): boolean {
+    return this.send({ type: "set_bots", count });
+  }
+
   sendInput(input: InputMessage): boolean {
     return this.send(input);
   }

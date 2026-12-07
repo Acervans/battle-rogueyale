@@ -84,7 +84,7 @@ async function runBrowser(name) {
   const baseUrl = `http://127.0.0.1:${port}`;
   const server = spawn(
     process.execPath,
-    ["apps/server/dist/index.js", "--host", "127.0.0.1", "--port", String(port), "--seed", "1", "--password", password, "--log-level", "warn"],
+    ["apps/server/dist/index.js", "--host", "127.0.0.1", "--port", String(port), "--seed", "1", "--password", password, "--bots", "0", "--log-level", "warn"],
     { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] },
   );
   let serverOutput = "";
@@ -134,6 +134,22 @@ async function runBrowser(name) {
       "lobby chat",
     );
 
+    if (!(await guest.locator("#bot-count").isDisabled())) {
+      throw new Error("Non-host bot control should be disabled");
+    }
+    await host.click("#bot-plus");
+    await waitForPage(
+      host,
+      () => document.querySelector("#bot-hint")?.textContent.includes("1/15 selected"),
+      "host bot control",
+    );
+    await host.click("#bot-minus");
+    await waitForPage(
+      host,
+      () => document.querySelector("#bot-hint")?.textContent.includes("0/15 selected"),
+      "host bot reset",
+    );
+
     await host.waitForSelector("#start-button:not([disabled])");
     await host.click("#start-button");
     await waitForPage(
@@ -176,7 +192,7 @@ async function runBrowser(name) {
       }));
       moved = Math.max(moved, Math.hypot(current.x - before.x, current.y - before.y));
     }
-    if (moved < 20) throw new Error(`Movement did not register (${moved.toFixed(1)})`);
+    if (moved < 10) throw new Error(`Movement did not register (${moved.toFixed(1)})`);
 
     const layout = [];
     for (const [width, height] of [

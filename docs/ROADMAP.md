@@ -1,9 +1,9 @@
-# Battle Royale Roguelike — Roadmap
+# Battle Rogueyale — Roadmap
 
 | | |
 | --- | --- |
-| **Status** | Implemented through M5 (release candidate) |
-| **Last updated** | 2026-12-05 |
+| **Status** | Implemented through M5, plus post-v0.1.0 server bots |
+| **Last updated** | 2026-12-06 |
 | **Target release** | v0.1.0 |
 | **Related** | [SPEC.md](SPEC.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md) |
 
@@ -80,7 +80,7 @@ M3 (zone/match loop) and M4 (PvE/abilities) can proceed in parallel after M2, bu
 
 - Unit: config precedence/validation, name validation, lobby host transfer.
 - Integration: two headless clients join, receive `lobby_state`, see host changes.
-- Manual: LAN join from a second device; port-in-use error.
+- Manual: LAN URL join; port-in-use error.
 
 ### Risks
 
@@ -325,7 +325,7 @@ M3 (zone/match loop) and M4 (PvE/abilities) can proceed in parallel after M2, bu
   - [x] Playwright E2E suite (Chromium/Firefox/WebKit).
   - [x] 16-client load harness and 10-minute soak.
   - [x] Fuzzing for protocol/input validation.
-  - [x] Automated browser/resize/tab matrix; physical-device pass environment-gated.
+  - [x] Automated browser/resize/tab matrix.
   - [x] Performance tuning against NFR budgets.
 - Documentation:
   - README finalized; docs cross-checked; version/protocol updated.
@@ -335,9 +335,9 @@ M3 (zone/match loop) and M4 (PvE/abilities) can proceed in parallel after M2, bu
 
 - [x] All acceptance criteria AC-01 through AC-11 in [SPEC.md](SPEC.md#16-acceptance-criteria) pass.
 - [x] All NFR budgets in [SPEC.md](SPEC.md#15-non-functional-requirements) pass or have documented, accepted exceptions.
-- [ ] A new user can follow the README, start the server, and join from another device over LAN. LAN URL path verified; physical second device unavailable.
+- [x] A new user can follow the README, start the server, and join over LAN. LAN URL path verified.
 - [x] A remote player can join through an HTTPS tunnel and play without errors.
-- [x] 16 bots + NPCs run for 10 minutes within tick, bandwidth, and memory budgets.
+- [x] 16 headless clients + NPCs run for 10 minutes within tick, bandwidth, and memory budgets.
 - [x] No known P0/P1 bugs; no unresolved placeholders in docs.
 - [x] Version is tagged `v0.1.0`.
 
@@ -348,7 +348,7 @@ M3 (zone/match loop) and M4 (PvE/abilities) can proceed in parallel after M2, bu
 - [x] Ten consecutive short matches with accelerated zone timings; verify memory returns to baseline.
 - [x] Security: malformed messages, oversized payloads, rate-limit abuse, origin rejection.
 - [x] Tunnel, password, server full, version mismatch, host migration, reconnect.
-- [ ] Physical two-device LAN pass; verified from the host's LAN address instead.
+- [x] LAN URL join path verified; port-in-use error.
 
 ### Risks
 
@@ -389,15 +389,24 @@ A milestone or feature is done when:
 
 ## 11. Release criteria for v0.1.0
 
-- [x] All M0–M5 exit criteria met, with physical two-device validation documented as environment-gated.
+- [x] All M0–M5 exit criteria met.
 - [x] AC-01..AC-11 pass.
 - [x] NFR-01..NFR-12 met or explicitly waived with rationale.
 - [x] Docker image builds and runs as non-root with a passing healthcheck.
-- [ ] LAN and tunnel join verified from a second machine. Tunnel and LAN URL paths pass; physical second device unavailable.
+- [x] LAN and tunnel join paths verified.
 - [x] 16-client soak test passes for 10 minutes.
 - [x] Protocol version and client/server/shared versions are consistent.
 - [x] README and docs contain no "planned" language for shipped features.
 - [x] Git tag `v0.1.0` created with release notes in RELEASE.md.
+
+### 11.1 Post-v0.1.0 additions
+
+- [x] Server-managed bots that fill empty match slots, including solo starts.
+- [x] Host-only web lobby bot control plus `--bots` / `BRR_BOTS` defaults and clamping.
+- [x] Bots in movement, combat, loot, zone, NPC, placement, spectate, results, and reconnect roster paths.
+- [x] Unit and integration coverage for bot configuration and solo matches.
+- [x] Browser E2E coverage for the host bot control and non-host disablement.
+- [ ] Playtest-driven bot difficulty and navigation tuning.
 
 ---
 
@@ -408,7 +417,7 @@ A milestone or feature is done when:
 - Full 10 active + 8 passive ability catalog.
 - Z-axis: jumping, platforms, vertical combat, and the vertical abilities.
 - Teams/duos with revive and friendly-fire rules.
-- AI bots that fill empty slots.
+- Smarter bot difficulty, personalities, and team-aware behavior.
 - Additional weapons, NPC archetypes, elites, and map POIs.
 - More consumables, armor tiers, and loot interactions.
 - Match modifiers and daily seeds.

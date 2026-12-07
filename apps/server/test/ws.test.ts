@@ -225,6 +225,7 @@ function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
     serverName: "Test Server",
     maxPlayers: 16,
     minPlayers: 2,
+    bots: 0,
     password: null,
     seed: null,
     logLevel: "silent",
@@ -417,6 +418,118 @@ describe("WebSocket lobby", () => {
     expect(afterLeave.hostId).toBe(welcomeBob.playerId);
   });
 
+  it("lets the host configure bots and rejects non-host changes", async () => {
+    await startServer();
+
+    const ada = await connect();
+    ada.hello("Ada");
+    const welcomeAda = await ada.waitForType("welcome");
+    expect(welcomeAda.lobby.bots).toBe(0);
+    expect(welcomeAda.lobby.maxBots).toBe(15);
+    expect(welcomeAda.lobby.canStart).toBe(false);
+
+    const bob = await connect();
+    bob.hello("Bob");
+    await bob.waitForType("welcome");
+    await ada.waitForType("lobby_state");
+
+    bob.send({ type: "set_bots", count: 2 });
+    const notHost = await bob.waitForType("error");
+    expect(notHost.code).toBe("NOT_HOST");
+
+    ada.send({ type: "set_bots", count: 2 });
+    const updated = await ada.waitFor(
+      (message) => message.type === "lobby_state" && message.bots === 2,
+    );
+    if (updated.type !== "lobby_state") throw new Error("unreachable");
+    expect(updated.canStart).toBe(true);
+    expect(updated.maxBots).toBe(15);
+
+    ada.send({ type: "set_bots", count: 99 });
+    expect((await ada.waitForType("error")).code).toBe("INVALID_MESSAGE");
+  });
+
+  it("starts a solo match with host-configured bots that move", async () => {
+    const seed = clearSpawnSeed();
+    await startServer({ seed });
+
+    const ada = await connect();
+    ada.hello("Ada");
+    const welcome = await ada.waitForType("welcome");
+    expect(welcome.lobby.canStart).toBe(false);
+
+    ada.send({ type: "set_bots", count: 1 });
+    const ready = await ada.waitFor(
+      (message) => message.type === "lobby_state" && message.bots === 1,
+    );
+    expect(ready.type).toBe("lobby_state");
+    if (ready.type !== "lobby_state") throw new Error("unreachable");
+    expect(ready.canStart).toBe(true);
+
+    ada.send({ type: "start_match" });
+    const start = await ada.waitForType("match_start");
+    expect(start.players).toHaveLength(2);
+    const human = start.players.find((player) => player.id === welcome.playerId);
+    const bot = start.players.find((player) => player.bot);
+    expect(human?.bot).toBe(false);
+    expect(bot?.name.startsWith("BOT ")).toBe(true);
+    if (!bot) throw new Error("Missing bot player");
+
+    const first = await ada.waitFor(
+      (message) =>
+        message.type === "snapshot" && message.players.some((player) => player.id === bot.id),
+      8_000,
+    );
+    if (first.type !== "snapshot") throw new Error("unreachable");
+    const firstBot = first.players.find((player) => player.id === bot.id);
+    if (!firstBot) throw new Error("Missing bot in first snapshot");
+
+    const moved = await ada.waitFor(
+      (message) => {
+        if (message.type !== "snapshot") return false;
+        const current = message.players.find((player) => player.id === bot.id);
+        return current !== undefined && Math.hypot(current.x - firstBot.x, current.y - firstBot.y) > 2;
+      },
+      3_000,
+    );
+    if (moved.type !== "snapshot") throw new Error("unreachable");
+    expect(moved.match.alive).toBe(2);
+  });
+
+  it("includes bots in results and returns the solo host to the lobby", async () => {
+    await startServer(
+      { seed: clearSpawnSeed() },
+      {
+        matchTuning: {
+          countdownMs: 50,
+          resultsMs: 50,
+          zonePhases: [
+            { waitMs: 50, shrinkMs: 50, fromRadius: 2200, toRadius: 0, dps: 500 },
+          ],
+        },
+      },
+    );
+
+    const ada = await connect();
+    ada.hello("Ada");
+    await ada.waitForType("welcome");
+    ada.send({ type: "set_bots", count: 1 });
+    await ada.waitFor((message) => message.type === "lobby_state" && message.bots === 1);
+    ada.send({ type: "start_match" });
+    await ada.waitForType("match_start");
+
+    const ended = await ada.waitForType("match_end", 5_000);
+    expect(ended.results).toHaveLength(2);
+    expect(ended.results.filter((result) => result.bot)).toHaveLength(1);
+    expect(ended.results.filter((result) => !result.bot)).toHaveLength(1);
+
+    const returned = await ada.waitFor(
+      (message) => message.type === "lobby_state" && message.matchState === "lobby",
+      3_000,
+    );
+    expect(returned.type).toBe("lobby_state");
+  });
+
   it("auto-suffixes duplicate names", async () => {
     await startServer();
 
@@ -504,6 +617,8 @@ describe("WebSocket lobby", () => {
 
     const first = await ada.waitForType("snapshot", 8_000);
     expect(first.self.alive).toBe(true);
+    expect(first.self.melee).toBe("common");
+    expect(first.zone.active).toBe(false);
     const startX = first.self.x;
 
     ada.send({
@@ -742,6 +857,12 @@ describe("WebSocket lobby", () => {
       4_000,
     );
     expect(phaseEvent.type).toBe("events");
+
+    const activeZone = await ada.waitFor(
+      (message) => message.type === "snapshot" && message.zone.active,
+      2_000,
+    );
+    expect(activeZone.type).toBe("snapshot");
 
     const ended = await ada.waitForType("match_end", 5_000);
     expect(ended.results).toHaveLength(2);

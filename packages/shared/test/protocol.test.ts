@@ -24,9 +24,16 @@ describe("parseClientMessage", () => {
     ).toBe(false);
   });
 
-  it("parses set_name and start_match", () => {
+  it("parses set_name, start_match, and set_bots", () => {
     expect(parseClientMessage({ type: "set_name", name: "Ada" }).ok).toBe(true);
     expect(parseClientMessage({ type: "start_match" }).ok).toBe(true);
+    expect(parseClientMessage({ type: "set_bots", count: 0 }).ok).toBe(true);
+    expect(parseClientMessage({ type: "set_bots", count: 3 }).ok).toBe(true);
+    expect(parseClientMessage({ type: "set_bots", count: 31 }).ok).toBe(true);
+    expect(parseClientMessage({ type: "set_bots", count: -1 }).ok).toBe(false);
+    expect(parseClientMessage({ type: "set_bots", count: 32 }).ok).toBe(false);
+    expect(parseClientMessage({ type: "set_bots", count: 1.5 }).ok).toBe(false);
+    expect(parseClientMessage({ type: "set_bots", count: "3" }).ok).toBe(false);
   });
 
   it("parses a valid input command", () => {
@@ -38,7 +45,7 @@ describe("parseClientMessage", () => {
       moveY: -1,
       aim: 1.57,
       buttons: 1,
-      actions: ["reload", "interact"],
+      actions: ["reload", "interact", "melee"],
     });
     expect(result.ok).toBe(true);
   });

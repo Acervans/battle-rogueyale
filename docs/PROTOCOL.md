@@ -1,4 +1,4 @@
-# Battle Royale Roguelike — Wire Protocol v1
+# Battle Rogueyale — Wire Protocol v1
 
 | | |
 | --- | --- |
@@ -89,6 +89,7 @@ There is no outer envelope. Every message is a flat object:
 | `welcome` | S → C | handshake | Identity, server info, lobby, optional match resume info |
 | `lobby_state` | S → C | lobby/countdown/results | Player list, host, match state, start eligibility |
 | `set_name` | C → S | lobby | Change the player's display name |
+| `set_bots` | C → S | lobby | Host changes how many server bots fill empty match slots |
 | `start_match` | C → S | lobby | Host requests a match start |
 | `match_start` | S → C | countdown | Seed, map hash, start time, roster, config |
 | `input` | C → S | active | Movement, aim, fire, discrete actions |
@@ -163,12 +164,16 @@ When resuming a countdown or active match, `resumed` is `true` and `match` is pr
     "startsAt": 1790000015000,
     "tickRate": 30,
     "snapshotRate": 15,
-    "worldSize": 3200
+    "worldSize": 3200,
+    "players": [
+      { "id": 7, "name": "Ada", "colorIndex": 0, "bot": false },
+      { "id": 900000, "name": "BOT Astra", "colorIndex": 1, "bot": true }
+    ]
   }
 }
 ```
 
-The server sends an immediate full snapshot after a resumed `welcome`. The client resets its input sequence to 0 on every `welcome`.
+`match.players` includes humans and server bots so a reconnecting client can rebuild the roster and bot labels. The server sends an immediate full snapshot after a resumed `welcome`. The client resets its input sequence to 0 on every `welcome`.
 
 ### 6.3 Handshake failures
 
@@ -193,7 +198,7 @@ The client may correct the name or password and reconnect. Password attempts are
 
 ### 7.1 `lobby_state` (server → client)
 
-Sent on join, leave, host change, name change, match-state change, and reconnect. Also included in `welcome`.
+Sent on join, leave, host change, name change, bot-count change, match-state change, and reconnect. Also included in `welcome`.
 
 ```json
 {
@@ -203,6 +208,8 @@ Sent on join, leave, host change, name change, match-state change, and reconnect
   "hostId": 7,
   "minPlayers": 2,
   "maxPlayers": 16,
+  "bots": 3,
+  "maxBots": 15,
   "canStart": true,
   "countdownEndsAt": null,
   "players": [
@@ -216,8 +223,10 @@ Sent on join, leave, host change, name change, match-state change, and reconnect
 | --- | --- | --- |
 | `matchState` | `"lobby"` \| `"countdown"` \| `"active"` \| `"results"` | Current server state |
 | `hostId` | number \| null | Null only if the lobby is empty |
-| `minPlayers` / `maxPlayers` | number | Server configuration |
-| `canStart` | boolean | True when the lobby has at least the minimum connected players; clients enable Start only if `hostId` equals their own player ID |
+| `minPlayers` / `maxPlayers` | number | Server configuration; bots count toward `minPlayers` and the match participant cap |
+| `bots` | number | Host-selected bot count for the next match, before clamping |
+| `maxBots` | number | Highest selectable bot count, `maxPlayers - 1` |
+| `canStart` | boolean | True when connected humans plus effective bots meet `minPlayers`; clients enable Start only if `hostId` equals their own player ID |
 | `countdownEndsAt` | number \| null | Server epoch ms during countdown |
 | `players[].connected` | boolean | False while a player is in the reconnect grace window |
 | `players[].colorIndex` | number | Palette index 0–15; may repeat above 16 players |
@@ -230,15 +239,31 @@ During `active`, the lobby state is only sent to reconnecting players as part of
 { "type": "start_match" }
 ```
 
-Valid only from the host in `lobby` with at least `minPlayers` connected players.
+Valid only from the host in `lobby` when connected humans plus effective bots meet `minPlayers`.
 
 | Failure | Error code |
 | --- | --- |
 | Sender is not host | `NOT_HOST` |
-| Below minimum players | `NOT_ENOUGH_PLAYERS` |
+| Below minimum players, even with bots | `NOT_ENOUGH_PLAYERS` |
 | Wrong state | `WRONG_STATE` |
 
-### 7.3 `match_start` (server → client)
+### 7.3 `set_bots` (client → server)
+
+Allowed only from the host in `lobby`.
+
+```json
+{ "type": "set_bots", "count": 3 }
+```
+
+- `count` is an integer from `0` to `MAX_BOTS` (31), but the lobby clamps the effective value to `maxPlayers - 1`.
+- The selected count is a lobby preference. At `match_start`, the server creates `min(count, maxPlayers - connectedHumans)` bots, so human slots are never taken by bots.
+- Bots count toward `minPlayers`, last-player-standing checks, placement, snapshots, spectate targets, and results. They are not WebSocket connections and do not occupy connection slots.
+- Bots use IDs starting at `900000`, unique `BOT <name>` names, and `bot: true` in roster/results views.
+- On success, the server broadcasts `lobby_state` with the new `bots` and `canStart`.
+- Rate limit: 3 requests per second.
+- Outside `lobby`, the server returns `WRONG_STATE`; a non-host receives `NOT_HOST`; an out-of-range count is an invalid message.
+
+### 7.4 `match_start` (server → client)
 
 Sent to all connected lobby players when the host starts. The simulation begins at `startsAt`.
 
@@ -250,8 +275,9 @@ Sent to all connected lobby players when the host starts. The simulation begins 
   "seed": 123456789,
   "mapHash": "sha256:ab12...",
   "players": [
-    { "id": 7, "name": "Ada", "colorIndex": 0 },
-    { "id": 8, "name": "Bob", "colorIndex": 1 }
+    { "id": 7, "name": "Ada", "colorIndex": 0, "bot": false },
+    { "id": 8, "name": "Bob", "colorIndex": 1, "bot": false },
+    { "id": 900000, "name": "BOT Astra", "colorIndex": 2, "bot": true }
   ],
   "config": {
     "tickRate": 30,
@@ -263,7 +289,7 @@ Sent to all connected lobby players when the host starts. The simulation begins 
 }
 ```
 
-`seed` is an unsigned 32-bit integer.
+`seed` is an unsigned 32-bit integer. `players` includes humans and server bots; bots are match participants but do not receive this message.
 
 Client behavior:
 
@@ -272,7 +298,7 @@ Client behavior:
 3. On mismatch, leave the match and show `MAP_HASH_MISMATCH` (client-local; no match starts).
 4. Show the 5-second countdown; enable input at `startsAt`.
 
-### 7.4 `set_name` (client → server)
+### 7.5 `set_name` (client → server)
 
 Allowed only in `lobby`.
 
@@ -321,6 +347,7 @@ Allowed actions:
 | Action | Effect |
 | --- | --- |
 | `reload` | Start reloading the equipped weapon |
+| `melee` | Swing the always-equipped melee weapon |
 | `interact` | Pick up loot, use a crate, or acquire a powerup within range |
 | `ability` | Activate the equipped active ability |
 | `swap1` | Equip weapon slot 1 |
@@ -361,8 +388,9 @@ Sent at 15 Hz, filtered per client (see ARCHITECTURE.md §6.8). Full filtered st
     "spectating": null,
     "weapons": [
       { "id": "smg", "r": "rare", "ammo": 24, "reserve": 90, "reloadEnd": null },
-      { "id": "melee", "r": "common", "ammo": null, "reserve": null, "reloadEnd": null }
+      null
     ],
+    "melee": "common",
     "cons": { "id": "bandage", "count": 2 },
     "use": { "id": "bandage", "startedAt": 1790000018000, "endsAt": 1790000021000, "effect": "heal" },
     "ab": {
@@ -383,6 +411,7 @@ Sent at 15 Hz, filtered per client (see ARCHITECTURE.md §6.8). Full filtered st
       "a": 0.2,
       "ci": 3,
       "name": "Bob",
+      "bot": false,
       "alive": true,
       "w": "ar",
       "stats": { "kills": 0, "npcKills": 1, "damage": 42 },
@@ -399,11 +428,12 @@ Sent at 15 Hz, filtered per client (see ARCHITECTURE.md §6.8). Full filtered st
     { "id": 12, "hp": 100 }
   ],
   "loot": [
-    { "id": 301, "k": "weapon", "item": "shotgun", "r": "rare", "n": null, "x": 1550.0, "y": 1600.0 }
+    { "id": 301, "k": "weapon", "item": "shotgun", "r": "rare", "n": null, "lvl": null, "x": 1550.0, "y": 1600.0 }
   ],
   "zone": {
     "phase": 2,
     "mode": "shrink",
+    "active": true,
     "cx": 1600,
     "cy": 1600,
     "r": 1100.5,
@@ -451,7 +481,8 @@ Sent at 15 Hz, filtered per client (see ARCHITECTURE.md §6.8). Full filtered st
 | `alive` | boolean | False when eliminated |
 | `slot` | 1 \| 2 | Equipped weapon slot |
 | `spectating` | number \| null | Followed player ID when eliminated |
-| `weapons` | `[WeaponState \| null, WeaponState \| null]` | Two slots |
+| `weapons` | `[WeaponState \| null, WeaponState \| null]` | Two gun slots; never contains melee |
+| `melee` | `Rarity` \| null | Always-equipped melee rarity; null while spectating |
 | `cons` | `{id, count}` \| null | Consumable slot |
 | `use` | `{id, startedAt, endsAt, effect}` \| null | Active consumable or ability channel |
 | `ab` | `{active, passives}` | Ability loadout: one active (or null) and up to two passives |
@@ -493,6 +524,7 @@ Public state only; no health, ammo, or cooldowns.
 | `a` | number | Aim radians |
 | `ci` | number | Color palette index |
 | `name` | string | Display name |
+| `bot` | boolean | True for server-managed bot players |
 | `alive` | boolean | Living state |
 | `w` | `WeaponId` \| null | Equipped weapon family, for visuals |
 | `stats` | `{kills, npcKills, damage}` | Public match stats |
@@ -536,9 +568,10 @@ Crate positions come from the shared map generated from the seed.
 | `item` | string | Weapon ID, consumable ID, armor plate, ammo type, or ability ID |
 | `r` | `Rarity` \| null | Rarity for weapons and armor; null otherwise |
 | `n` | number \| null | Stack count for consumables/ammo; null for weapons, armor, powerups |
+| `lvl` | number \| null | Level for dropped powerups; null for other loot |
 | `x`, `y` | number | Position |
 
-Powerups are only present as NPC drops. Dropped loot (from crates, NPCs, or player deaths) is pickup-locked to the player who caused the drop for the first 2 seconds; other players can see it but cannot pick it up during that window. Floor loot is not locked.
+Powerups are only present as NPC drops or when a player swaps out an ability. Replaced abilities are dropped with their level preserved in `lvl`. Dropped loot (from crates, NPCs, player deaths, or ability swaps) is pickup-locked to the player who caused the drop for the first 2 seconds; other players can see it but cannot pick it up during that window. Floor loot is not locked.
 
 #### 8.2.8 `ZoneView`
 
@@ -546,6 +579,7 @@ Powerups are only present as NPC drops. Dropped loot (from crates, NPCs, or play
 | --- | --- | --- |
 | `phase` | number | 1–5 |
 | `mode` | `"wait"` \| `"shrink"` \| `"closed"` | Current state |
+| `active` | boolean | False during the opening wait; clients hide the zone and suppress damage until true |
 | `cx`, `cy` | number | Current center |
 | `r` | number | Current radius |
 | `ncx`, `ncy` | number | Next center |
@@ -673,12 +707,24 @@ Server → client:
     {
       "playerId": 7,
       "name": "Ada",
+      "bot": false,
       "placement": 1,
       "kills": 3,
       "npcKills": 5,
       "damage": 420,
       "survivalMs": 480000,
       "abilitiesCollected": 2
+    },
+    {
+      "playerId": 900000,
+      "name": "BOT Astra",
+      "bot": true,
+      "placement": 2,
+      "kills": 1,
+      "npcKills": 2,
+      "damage": 180,
+      "survivalMs": 470000,
+      "abilitiesCollected": 0
     }
   ]
 }
@@ -686,6 +732,7 @@ Server → client:
 
 - `winnerId` is null on a draw.
 - `placement` is 1..N; simultaneous deaths share placement.
+- `results` includes server bots with `bot: true`; `winnerId` may be a bot ID.
 - `resultsMs` is the server-configured results duration; production defaults to 15 seconds.
 - After `match_end`, the server waits `resultsMs`, then broadcasts `lobby_state` with `matchState: "lobby"`.
 
@@ -778,6 +825,7 @@ Reconnect during `countdown`: the player is restored to the countdown roster if 
 | `spectate` | 5 per second | Excess dropped |
 | `start_match` | 2 per 5 seconds | Excess rejected |
 | `set_name` | 1 per 5 seconds | Excess rejected |
+| `set_bots` | 3 per second | Excess rejected with `RATE_LIMITED` |
 | `hello` | 3 per 10 seconds per IP | Excess closes |
 | Invalid messages | 5 per 10 seconds | Excess closes with 4003 |
 | Connections per IP | 4 concurrent | Excess upgrades rejected |
@@ -792,6 +840,7 @@ Reconnect during `countdown`: the player is restored to the countdown roster if 
 - Reject actions from eliminated players.
 - Enforce chat length, rate, and alive/spectator rules.
 - Enforce name and chat character sets; strip control characters.
+- Enforce host-only, lobby-only bot changes; clamp effective bots to available human slots.
 - Enforce the 8 KB client message cap before parsing.
 - Unknown top-level `type` values are ignored; malformed known types count as invalid.
 
@@ -816,10 +865,12 @@ Reconnect during `countdown`: the player is restored to the countdown roster if 
 ```
 C -> S  hello {protocol:1, build:"0.1.0", name:"Ada"}
 S -> C  welcome {playerId:7, sessionToken:"...", lobby:{...}, match:null}
-S -> C  lobby_state {hostId:7, matchState:"lobby", players:[Ada]}
-C -> S  start_match (after Bob joins)
+S -> C  lobby_state {hostId:7, matchState:"lobby", players:[Ada], bots:3}
+C -> S  set_bots {count:1}                    (optional; host only)
+S -> C  lobby_state {hostId:7, matchState:"lobby", bots:1, canStart:true}
+C -> S  start_match (after Bob joins, or immediately with bots)
 S -> C  lobby_state {matchState:"countdown", countdownEndsAt:...}
-S -> C  match_start {seed:123456789, mapHash:"sha256:...", startsAt:...}
+S -> C  match_start {seed:123456789, mapHash:"sha256:...", startsAt:..., players:[Ada,Bob,bots]}
 C        generate map, verify hash, countdown
 ```
 
@@ -839,7 +890,7 @@ S -> C  events {events:[{k:"kill", by:8, victim:7, place:5, src:"player"}]}
 S -> C  snapshot {self:{alive:false, spectating:8}, ...}
 C -> S  spectate {targetId:9}
 S -> C  snapshot {self:{alive:false, spectating:9}, players:[...], ...}
-S -> C  match_end {winnerId:8, results:[...]}
+S -> C  match_end {winnerId:8, results:[...]}   (bots included with bot:true)
 S -> C  lobby_state {matchState:"results", ...}
 S -> C  lobby_state {matchState:"lobby", ...}   (15 s later)
 ```
@@ -848,7 +899,7 @@ S -> C  lobby_state {matchState:"lobby", ...}   (15 s later)
 
 ```
 C -> S  hello {protocol:1, name:"Ada", sessionToken:"..."}
-S -> C  welcome {resumed:true, match:{seed, mapHash, startsAt}, ...}
+S -> C  welcome {resumed:true, match:{seed, mapHash, startsAt, players:[...]}, ...}
 S -> C  snapshot {self:{...}, ...}
 ```
 

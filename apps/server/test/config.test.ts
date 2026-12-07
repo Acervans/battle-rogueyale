@@ -14,9 +14,10 @@ describe("parseServerConfig", () => {
 
     expect(config.host).toBe("0.0.0.0");
     expect(config.port).toBe(8080);
-    expect(config.serverName).toBe("BRR Server");
+    expect(config.serverName).toBe("Rogueyale Server");
     expect(config.maxPlayers).toBe(16);
     expect(config.minPlayers).toBe(2);
+    expect(config.bots).toBe(3);
     expect(config.password).toBeNull();
     expect(config.seed).toBeNull();
     expect(config.logLevel).toBe("info");
@@ -28,6 +29,11 @@ describe("parseServerConfig", () => {
     expect(warnings.some((warning) => warning.includes("No password"))).toBe(true);
   });
 
+  it("caps the default bot count to the available match slots", () => {
+    const { config } = configFrom(["--max-players", "2"]);
+    expect(config.bots).toBe(1);
+  });
+
   it("reads environment variables", () => {
     const { config } = configFrom(
       [],
@@ -37,6 +43,7 @@ describe("parseServerConfig", () => {
         BRR_SERVER_NAME: "Test Server",
         BRR_MAX_PLAYERS: "8",
         BRR_MIN_PLAYERS: "3",
+        BRR_BOTS: "3",
         BRR_PASSWORD: "secret",
         BRR_SEED: "42",
         BRR_LOG_LEVEL: "debug",
@@ -53,6 +60,7 @@ describe("parseServerConfig", () => {
     expect(config.serverName).toBe("Test Server");
     expect(config.maxPlayers).toBe(8);
     expect(config.minPlayers).toBe(3);
+    expect(config.bots).toBe(3);
     expect(config.password).toBe("secret");
     expect(config.seed).toBe(42);
     expect(config.logLevel).toBe("debug");
@@ -64,13 +72,15 @@ describe("parseServerConfig", () => {
   });
 
   it("lets CLI flags override environment variables", () => {
-    const { config } = configFrom(["--port", "7000", "--name", "CLI"], {
+    const { config } = configFrom(["--port", "7000", "--name", "CLI", "--bots", "2"], {
       BRR_PORT: "9000",
       BRR_SERVER_NAME: "ENV",
+      BRR_BOTS: "5",
     });
 
     expect(config.port).toBe(7000);
     expect(config.serverName).toBe("CLI");
+    expect(config.bots).toBe(2);
   });
 
   it("normalizes and validates allowed origins", () => {
@@ -106,6 +116,10 @@ describe("parseServerConfig", () => {
     expect(() => configFrom(["--port", "70000"])).toThrow(ConfigError);
     expect(() => configFrom(["--max-players", "33"])).toThrow(ConfigError);
     expect(() => configFrom(["--max-players", "2", "--min-players", "3"])).toThrow(
+      ConfigError,
+    );
+    expect(() => configFrom(["--bots", "-1"])).toThrow(ConfigError);
+    expect(() => configFrom(["--max-players", "4", "--bots", "4"])).toThrow(
       ConfigError,
     );
     expect(() => configFrom(["--seed", "4294967296"])).toThrow(ConfigError);

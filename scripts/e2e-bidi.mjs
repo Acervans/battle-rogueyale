@@ -159,6 +159,22 @@ async function main() {
     "lobby chat",
   );
 
+  await waitFor(host, '!document.querySelector("#bot-count").disabled', 5_000, "host bot control");
+  await evaluate(
+    host,
+    `(() => {
+      const input = document.querySelector("#bot-count");
+      input.value = "0";
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await waitFor(
+    host,
+    'document.querySelector("#bot-hint")?.textContent.includes("0/15 selected")',
+    5_000,
+    "bots disabled",
+  );
   await waitFor(host, '!document.querySelector("#start-button").disabled', 5_000, "start enabled");
   await click(host, "#start-button");
 

@@ -3,10 +3,11 @@ import {
   INTEREST_RADIUS,
   LOOT_INTEREST_RADIUS,
   PLAYER_COLORS,
-  PROTOCOL_VERSION,
   RARITY_DEFINITIONS,
+  RARITY_ORDER,
   WEAPON_DEFINITIONS,
   abilityName,
+  isActiveAbilityId,
   validateName,
   type ErrorMessage,
   type EventsMessage,
@@ -32,17 +33,27 @@ interface Elements {
   gameCanvas: HTMLElement;
   gameSeed: HTMLElement;
   gameAlive: HTMLElement;
-  gameNearby: HTMLElement;
-  gamePos: HTMLElement;
-  gameHp: HTMLElement;
-  gameArmor: HTMLElement;
   gameZone: HTMLElement;
   gamePing: HTMLElement;
-  gameWeaponName: HTMLElement;
-  gameAmmo: HTMLElement;
-  gameReload: HTMLElement;
-  gameConsumable: HTMLElement;
-  gameActiveAbility: HTMLElement;
+  gameHpText: HTMLElement;
+  gameHpBar: HTMLElement;
+  gameShieldText: HTMLElement;
+  gameShieldBar: HTMLElement;
+  gameSlot1: HTMLElement;
+  gameSlot2: HTMLElement;
+  gameSlot1Name: HTMLElement;
+  gameSlot1Ammo: HTMLElement;
+  gameSlot1Progress: HTMLElement;
+  gameSlot2Name: HTMLElement;
+  gameSlot2Ammo: HTMLElement;
+  gameSlot2Progress: HTMLElement;
+  gameMeleeName: HTMLElement;
+  gameConsumableName: HTMLElement;
+  gameConsumableCount: HTMLElement;
+  gameConsumableProgress: HTMLElement;
+  gameAbilityName: HTMLElement;
+  gameAbilityMeta: HTMLElement;
+  gameAbilityProgress: HTMLElement;
   gamePassiveAbilities: HTMLElement;
   gamePrompt: HTMLElement;
   gameScoreboard: HTMLElement;
@@ -79,6 +90,11 @@ interface Elements {
   playerList: HTMLUListElement;
   startButton: HTMLButtonElement;
   startHint: HTMLElement;
+  botControl: HTMLElement;
+  botMinus: HTMLButtonElement;
+  botPlus: HTMLButtonElement;
+  botCountInput: HTMLInputElement;
+  botHint: HTMLElement;
   copyInvite: HTMLButtonElement;
   leaveButton: HTMLButtonElement;
   renameForm: HTMLFormElement;
@@ -87,8 +103,6 @@ interface Elements {
   serverName: HTMLElement;
   statPlayers: HTMLElement;
   statLatency: HTMLElement;
-  statProtocol: HTMLElement;
-  statBuild: HTMLElement;
   inviteUrl: HTMLElement;
   overlay: HTMLElement;
   overlaySpinner: HTMLElement;
@@ -96,8 +110,6 @@ interface Elements {
   overlayDetail: HTMLElement;
   overlayAction: HTMLButtonElement;
   toasts: HTMLElement;
-  footerVersion: HTMLElement;
-  footerBuild: HTMLElement;
   volumeInput: HTMLInputElement;
   muteButton: HTMLButtonElement;
   motionButton: HTMLButtonElement;
@@ -108,9 +120,9 @@ interface Elements {
 const TEMPLATE = `
 <div class="shell">
   <header class="topbar">
-    <div class="brand" aria-label="Battle Royale Roguelike">
+    <div class="brand" aria-label="Battle Rogueyale">
       <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-text"><strong>BRR</strong><span>ARENA // SELF-HOSTED</span></span>
+      <span class="brand-text"><strong>BATTLE ROGUEYALE</strong><span>ARENA // SELF-HOSTED</span></span>
     </div>
     <div class="topbar-right">
       <span class="pill" id="server-pill" data-status="connecting">
@@ -164,7 +176,7 @@ const TEMPLATE = `
 
       <aside class="panel join-panel" aria-labelledby="join-title">
         <div class="panel-head">
-          <p class="panel-kicker">v0.1 // Full match</p>
+          <p class="panel-kicker">Survive the arena</p>
           <h2 id="join-title">Enter the arena</h2>
         </div>
         <div class="server-summary" id="server-summary" role="status">Contacting server...</div>
@@ -211,7 +223,7 @@ const TEMPLATE = `
     <section class="screen lobby-screen hidden" id="lobby-screen" aria-labelledby="lobby-title">
       <div class="lobby-head">
         <div>
-          <p class="eyebrow">Lobby // protocol v1</p>
+          <p class="eyebrow">Ready room</p>
           <h1 id="lobby-title">Waiting room</h1>
           <p class="lede" id="lobby-lede">Waiting for players.</p>
         </div>
@@ -233,6 +245,44 @@ const TEMPLATE = `
           </div>
           <ul class="player-list" id="player-list" aria-live="polite"></ul>
           <div class="host-controls">
+            <div class="bot-control" id="bot-control">
+              <div class="bot-control-row">
+                <span class="bot-control-label">Bots</span>
+                <div class="bot-stepper">
+                  <button
+                    class="button button-ghost button-small bot-step"
+                    id="bot-minus"
+                    type="button"
+                    aria-label="Remove one bot"
+                    disabled
+                  >
+                    &minus;
+                  </button>
+                  <input
+                    class="bot-count-input"
+                    id="bot-count"
+                    type="number"
+                    min="0"
+                    max="15"
+                    step="1"
+                    value="0"
+                    inputmode="numeric"
+                    aria-label="Number of bots"
+                    disabled
+                  />
+                  <button
+                    class="button button-ghost button-small bot-step"
+                    id="bot-plus"
+                    type="button"
+                    aria-label="Add one bot"
+                    disabled
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+              <p class="hint" id="bot-hint">Host sets bots in the lobby.</p>
+            </div>
             <button
               class="button button-primary"
               id="start-button"
@@ -278,12 +328,10 @@ const TEMPLATE = `
 
           <section class="panel server-panel" aria-labelledby="server-name">
             <p class="panel-kicker">Server</p>
-            <h2 id="server-name">BRR Server</h2>
+            <h2 id="server-name">Rogueyale Server</h2>
             <dl class="stat-list">
               <div><dt>Players</dt><dd id="stat-players">--</dd></div>
               <div><dt>Latency</dt><dd id="stat-latency">--</dd></div>
-              <div><dt>Protocol</dt><dd id="stat-protocol">--</dd></div>
-              <div><dt>Build</dt><dd id="stat-build">--</dd></div>
             </dl>
             <div class="invite-box">
               <span>Invite link</span>
@@ -293,8 +341,8 @@ const TEMPLATE = `
 
           <section class="panel tips-panel">
             <p>
-              M1 adds a deterministic arena, server-authoritative movement, and live
-              snapshots. Loot, combat, and the shrinking zone land next.
+              Break crates for loot, stack abilities from NPC drops, and keep moving
+              when the zone closes in. Melee is always ready with F.
             </p>
           </section>
         </div>
@@ -307,10 +355,6 @@ const TEMPLATE = `
         <div class="game-hud-top">
           <span class="pill" id="game-seed">seed --</span>
           <span class="pill" id="game-alive">-- alive</span>
-          <span class="pill" id="game-nearby">-- nearby</span>
-          <span class="pill" id="game-pos">0, 0</span>
-          <span class="pill" id="game-hp">100 HP</span>
-          <span class="pill" id="game-armor">0 AR</span>
           <span class="pill" id="game-zone">zone --</span>
           <span class="pill" id="game-ping">-- ms</span>
           <button class="button button-ghost button-small button-danger" id="game-leave" type="button">
@@ -318,14 +362,48 @@ const TEMPLATE = `
           </button>
         </div>
         <div class="game-loadout">
-          <div class="game-weapon" id="game-weapon">
-            <span class="game-weapon-name" id="game-weapon-name">Pistol</span>
-            <span class="game-ammo" id="game-ammo">12 / 24</span>
-            <span class="game-reload"><span id="game-reload"></span></span>
+          <div class="game-vitals">
+            <div class="vital vital-health">
+              <div class="vital-head"><span>Health</span><strong id="game-hp-text">100</strong></div>
+              <div class="vital-track"><span id="game-hp-bar"></span></div>
+            </div>
+            <div class="vital vital-shield">
+              <div class="vital-head"><span>Shield</span><strong id="game-shield-text">0</strong></div>
+              <div class="vital-track"><span id="game-shield-bar"></span></div>
+            </div>
           </div>
-          <span class="pill" id="game-consumable">Bandage x1</span>
-          <span class="pill" id="game-active-ability">Q ability empty</span>
-          <span class="pill" id="game-passive-abilities">passives 0/2</span>
+          <div class="game-slots">
+            <div class="game-slot" id="game-slot-1" data-slot="1">
+              <span class="slot-key">1</span>
+              <span class="slot-name" id="game-slot-1-name">Pistol</span>
+              <span class="slot-meta" id="game-slot-1-ammo">12 / 24</span>
+              <span class="slot-progress"><span id="game-slot-1-progress"></span></span>
+            </div>
+            <div class="game-slot" id="game-slot-2" data-slot="2">
+              <span class="slot-key">2</span>
+              <span class="slot-name" id="game-slot-2-name">Empty</span>
+              <span class="slot-meta" id="game-slot-2-ammo">find a weapon</span>
+              <span class="slot-progress"><span id="game-slot-2-progress"></span></span>
+            </div>
+            <div class="game-slot game-slot-melee" id="game-slot-melee">
+              <span class="slot-key">F</span>
+              <span class="slot-name" id="game-melee-name">Common Melee</span>
+              <span class="slot-meta">quick swing</span>
+            </div>
+            <div class="game-slot game-slot-consumable" id="game-slot-consumable">
+              <span class="slot-key">3</span>
+              <span class="slot-name" id="game-consumable-name">Bandage</span>
+              <span class="slot-meta" id="game-consumable-count">x1</span>
+              <span class="slot-progress"><span id="game-consumable-progress"></span></span>
+            </div>
+            <div class="game-slot game-slot-ability" id="game-slot-ability">
+              <span class="slot-key">Q</span>
+              <span class="slot-name" id="game-ability-name">No ability</span>
+              <span class="slot-meta" id="game-ability-meta">--</span>
+              <span class="slot-progress"><span id="game-ability-progress"></span></span>
+            </div>
+          </div>
+          <div class="game-passives" id="game-passive-abilities">No passives yet</div>
         </div>
         <div class="game-prompt hidden" id="game-prompt"></div>
         <div class="game-killfeed" id="game-killfeed" aria-live="polite"></div>
@@ -352,17 +430,14 @@ const TEMPLATE = `
           </table>
         </div>
         <div class="game-countdown" id="game-countdown"></div>
-        <p class="game-hint" id="game-hint">WASD move · mouse aim/fire · R reload · 1/2 swap · E interact · Q ability · 3 consumable · Tab scores · Enter chat</p>
+        <p class="game-hint" id="game-hint">WASD move · LMB fire · R reload · 1/2 or wheel swap · F melee · E/right-click interact · Q ability · 3 consumable · Tab scores · Enter chat</p>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>BRR // v0.1</span>
-    <span>Protocol v1</span>
-    <span id="footer-version">v0.1.0</span>
-    <span id="footer-build">build dev</span>
-    <span>Self-hosted</span>
+    <span>Battle Rogueyale // Self-hosted arena</span>
+    <span>Drop in. Gear up. Last one standing.</span>
   </footer>
 </div>
 
@@ -491,17 +566,27 @@ export class LobbyUI {
       gameCanvas: byId(root, "game-canvas"),
       gameSeed: byId(root, "game-seed"),
       gameAlive: byId(root, "game-alive"),
-      gameNearby: byId(root, "game-nearby"),
-      gamePos: byId(root, "game-pos"),
-      gameHp: byId(root, "game-hp"),
-      gameArmor: byId(root, "game-armor"),
       gameZone: byId(root, "game-zone"),
       gamePing: byId(root, "game-ping"),
-      gameWeaponName: byId(root, "game-weapon-name"),
-      gameAmmo: byId(root, "game-ammo"),
-      gameReload: byId(root, "game-reload"),
-      gameConsumable: byId(root, "game-consumable"),
-      gameActiveAbility: byId(root, "game-active-ability"),
+      gameHpText: byId(root, "game-hp-text"),
+      gameHpBar: byId(root, "game-hp-bar"),
+      gameShieldText: byId(root, "game-shield-text"),
+      gameShieldBar: byId(root, "game-shield-bar"),
+      gameSlot1: byId(root, "game-slot-1"),
+      gameSlot2: byId(root, "game-slot-2"),
+      gameSlot1Name: byId(root, "game-slot-1-name"),
+      gameSlot1Ammo: byId(root, "game-slot-1-ammo"),
+      gameSlot1Progress: byId(root, "game-slot-1-progress"),
+      gameSlot2Name: byId(root, "game-slot-2-name"),
+      gameSlot2Ammo: byId(root, "game-slot-2-ammo"),
+      gameSlot2Progress: byId(root, "game-slot-2-progress"),
+      gameMeleeName: byId(root, "game-melee-name"),
+      gameConsumableName: byId(root, "game-consumable-name"),
+      gameConsumableCount: byId(root, "game-consumable-count"),
+      gameConsumableProgress: byId(root, "game-consumable-progress"),
+      gameAbilityName: byId(root, "game-ability-name"),
+      gameAbilityMeta: byId(root, "game-ability-meta"),
+      gameAbilityProgress: byId(root, "game-ability-progress"),
       gamePassiveAbilities: byId(root, "game-passive-abilities"),
       gamePrompt: byId(root, "game-prompt"),
       gameScoreboard: byId(root, "game-scoreboard"),
@@ -538,6 +623,11 @@ export class LobbyUI {
       playerList: byId(root, "player-list"),
       startButton: byId(root, "start-button"),
       startHint: byId(root, "start-hint"),
+      botControl: byId(root, "bot-control"),
+      botMinus: byId(root, "bot-minus"),
+      botPlus: byId(root, "bot-plus"),
+      botCountInput: byId(root, "bot-count"),
+      botHint: byId(root, "bot-hint"),
       copyInvite: byId(root, "copy-invite"),
       leaveButton: byId(root, "leave-button"),
       renameForm: byId(root, "rename-form"),
@@ -546,8 +636,6 @@ export class LobbyUI {
       serverName: byId(root, "server-name"),
       statPlayers: byId(root, "stat-players"),
       statLatency: byId(root, "stat-latency"),
-      statProtocol: byId(root, "stat-protocol"),
-      statBuild: byId(root, "stat-build"),
       inviteUrl: byId(root, "invite-url"),
       overlay: byId(root, "connection-overlay"),
       overlaySpinner: byId(root, "overlay-spinner"),
@@ -555,8 +643,6 @@ export class LobbyUI {
       overlayDetail: byId(root, "overlay-detail"),
       overlayAction: byId(root, "overlay-action"),
       toasts: byId(root, "toasts"),
-      footerVersion: byId(root, "footer-version"),
-      footerBuild: byId(root, "footer-build"),
       volumeInput: byId(root, "settings-volume"),
       muteButton: byId(root, "settings-mute"),
       motionButton: byId(root, "settings-motion"),
@@ -567,8 +653,6 @@ export class LobbyUI {
     this.restoreName();
     this.restoreSettings();
     this.updateInviteUrl();
-    this.refs.footerVersion.textContent = `v${__APP_VERSION__}`;
-    this.refs.footerBuild.textContent = `build ${__BUILD_ID__}`;
 
     this.bindEvents();
     this.client.onEvent((event) => this.handleClientEvent(event));
@@ -604,6 +688,18 @@ export class LobbyUI {
 
     this.refs.startButton.addEventListener("click", () => {
       this.handleStart();
+    });
+
+    this.refs.botMinus.addEventListener("click", () => {
+      this.handleBotStep(-1);
+    });
+
+    this.refs.botPlus.addEventListener("click", () => {
+      this.handleBotStep(1);
+    });
+
+    this.refs.botCountInput.addEventListener("change", () => {
+      this.handleBotCountInput();
     });
 
     this.refs.gameLeave.addEventListener("click", () => {
@@ -877,6 +973,40 @@ export class LobbyUI {
     }
   }
 
+  private handleBotStep(delta: number): void {
+    const lobby = this.lobby;
+    if (!lobby || lobby.hostId !== this.client.playerId || lobby.matchState !== "lobby") return;
+    this.setBotCount(lobby.bots + delta);
+  }
+
+  private handleBotCountInput(): void {
+    const lobby = this.lobby;
+    if (!lobby || lobby.hostId !== this.client.playerId || lobby.matchState !== "lobby") {
+      this.renderLobby();
+      return;
+    }
+    const parsed = Math.trunc(Number(this.refs.botCountInput.value));
+    this.setBotCount(Number.isFinite(parsed) ? parsed : lobby.bots);
+  }
+
+  private setBotCount(count: number): void {
+    const lobby = this.lobby;
+    if (!lobby) return;
+    const clamped = Math.max(0, Math.min(lobby.maxBots, Math.trunc(count)));
+    this.refs.botCountInput.value = String(clamped);
+    if (clamped === lobby.bots) {
+      this.renderLobby();
+      return;
+    }
+    const previous = lobby.bots;
+    lobby.bots = clamped;
+    if (!this.client.setBots(clamped)) {
+      lobby.bots = previous;
+      this.showToast("Not connected to the lobby.", "error");
+      this.renderLobby();
+    }
+  }
+
   private async startGame(match: MatchStartMessage): Promise<void> {
     if (this.client.playerId === null) return;
 
@@ -888,19 +1018,30 @@ export class LobbyUI {
     this.refs.gameSeed.textContent = `seed ${match.seed}`;
     this.refs.gameSeed.title = match.mapHash;
     this.refs.gameAlive.textContent = `${match.players.length} in match`;
-    this.refs.gameNearby.textContent = "-- nearby";
-    this.refs.gamePos.textContent = "0, 0";
-    this.refs.gameHp.textContent = "100 HP";
-    this.refs.gameArmor.textContent = "0 AR";
-    this.refs.gameWeaponName.textContent = "Pistol";
-    this.refs.gameAmmo.textContent = "12 / 24";
-    this.refs.gameReload.style.width = "0%";
-    this.refs.gameConsumable.textContent = "Bandage x1";
+    this.refs.gameHpText.textContent = "100";
+    this.refs.gameHpBar.style.width = "100%";
+    this.refs.gameShieldText.textContent = "0";
+    this.refs.gameShieldBar.style.width = "0%";
+    this.refs.gameSlot1Name.textContent = "Common Pistol";
+    this.refs.gameSlot1Ammo.textContent = "12 / 24";
+    this.refs.gameSlot1Progress.style.width = "0%";
+    this.refs.gameSlot2Name.textContent = "Empty";
+    this.refs.gameSlot2Ammo.textContent = "find a weapon";
+    this.refs.gameSlot2Progress.style.width = "0%";
+    this.refs.gameMeleeName.textContent = "Common Melee";
+    this.refs.gameConsumableName.textContent = "Bandage";
+    this.refs.gameConsumableCount.textContent = "x1";
+    this.refs.gameConsumableProgress.style.width = "0%";
+    this.refs.gameAbilityName.textContent = "No ability";
+    this.refs.gameAbilityMeta.textContent = "--";
+    this.refs.gameAbilityProgress.style.width = "0%";
+    this.refs.gamePassiveAbilities.textContent = "No passives yet";
     this.refs.gameKillfeed.replaceChildren();
     this.refs.gameCountdown.textContent = "";
     this.refs.gameCountdown.classList.remove("is-live");
     this.refs.gameHint.textContent =
-      "WASD / arrows to move · mouse aim/fire · R reload · 1/2 swap · E interact";
+      "WASD / arrows move · LMB fire · R reload · 1/2 or wheel swap · F melee · E interact";
+    document.body.classList.add("in-match");
     this.showScreen("game");
     this.startGameCountdown();
 
@@ -979,68 +1120,127 @@ export class LobbyUI {
   private updateGameHud(snapshot: SnapshotMessage): void {
     this.latestSnapshot = snapshot;
     this.refs.gameAlive.textContent = `${snapshot.match.alive} alive`;
-    this.refs.gameNearby.textContent = `${snapshot.players.length + 1} nearby`;
-    this.refs.gamePos.textContent = `${Math.round(snapshot.self.x)}, ${Math.round(snapshot.self.y)}`;
-    this.refs.gameHp.textContent = `${Math.max(0, Math.round(snapshot.self.hp))} HP`;
-    this.refs.gameArmor.textContent = `${Math.max(0, Math.round(snapshot.self.ar + snapshot.self.os))} AR`;
+
+    const hp = Math.max(0, Math.min(100, snapshot.self.hp));
+    const shield = Math.max(0, Math.round(snapshot.self.ar + snapshot.self.os));
+    this.refs.gameHpText.textContent = `${Math.round(hp)}`;
+    this.refs.gameHpBar.style.width = `${hp}%`;
+    this.refs.gameShieldText.textContent = `${shield}`;
+    this.refs.gameShieldBar.style.width = `${Math.min(100, shield)}%`;
 
     const zone = snapshot.zone;
     const zoneRemaining = zone.nextAt === null ? 0 : Math.max(0, zone.nextAt - Date.now());
-    this.refs.gameZone.textContent =
-      zone.mode === "closed"
-        ? `P${zone.phase} closed`
-        : `P${zone.phase} ${zone.mode} ${Math.ceil(zoneRemaining / 1_000)}s`;
-    const outside = Math.hypot(snapshot.self.x - zone.cx, snapshot.self.y - zone.cy) > zone.r;
+    if (!zone.active) {
+      const total = Math.ceil(zoneRemaining / 1_000);
+      const minutes = Math.floor(total / 60);
+      const seconds = String(total % 60).padStart(2, "0");
+      this.refs.gameZone.textContent = `Zone forms in ${minutes}:${seconds}`;
+    } else if (zone.mode === "closed") {
+      this.refs.gameZone.textContent = "Final circle";
+    } else {
+      this.refs.gameZone.textContent =
+        `P${zone.phase} ${zone.mode} · ${Math.ceil(zoneRemaining / 1_000)}s · ${zone.dps}/s`;
+    }
+    const outside = zone.active &&
+      Math.hypot(snapshot.self.x - zone.cx, snapshot.self.y - zone.cy) > zone.r;
     this.refs.gameScreen.classList.toggle("is-outside", outside && snapshot.self.alive);
 
-    const weapon =
-      snapshot.self.weapons[snapshot.self.slot - 1] ?? snapshot.self.weapons[0] ?? null;
-    if (weapon) {
-      const definition = WEAPON_DEFINITIONS[weapon.id];
-      const rarity = RARITY_DEFINITIONS[weapon.r];
-      this.refs.gameWeaponName.textContent = `${rarity.name} ${definition.name}`;
-      this.refs.gameWeaponName.style.color = rarity.color;
-      this.refs.gameAmmo.textContent =
-        weapon.ammo === null
-          ? "melee"
-          : `${weapon.ammo} / ${weapon.reserve ?? 0}`;
-      if (weapon.reloadEnd === null) {
-        this.refs.gameReload.style.width = "0%";
+    const slots = [
+      {
+        root: this.refs.gameSlot1,
+        name: this.refs.gameSlot1Name,
+        ammo: this.refs.gameSlot1Ammo,
+        progress: this.refs.gameSlot1Progress,
+        weapon: snapshot.self.weapons[0],
+        slot: 1,
+      },
+      {
+        root: this.refs.gameSlot2,
+        name: this.refs.gameSlot2Name,
+        ammo: this.refs.gameSlot2Ammo,
+        progress: this.refs.gameSlot2Progress,
+        weapon: snapshot.self.weapons[1],
+        slot: 2,
+      },
+    ];
+    for (const entry of slots) {
+      const active = snapshot.self.alive && snapshot.self.slot === entry.slot;
+      entry.root.classList.toggle("is-active", active);
+      if (entry.weapon) {
+        const definition = WEAPON_DEFINITIONS[entry.weapon.id];
+        const rarity = RARITY_DEFINITIONS[entry.weapon.r];
+        entry.name.textContent = `${rarity.name} ${definition.name}`;
+        entry.name.style.color = rarity.color;
+        entry.ammo.textContent =
+          entry.weapon.ammo === null
+            ? "melee"
+            : `${entry.weapon.ammo} / ${entry.weapon.reserve ?? 0}`;
+        if (entry.weapon.reloadEnd === null) {
+          entry.progress.style.width = "0%";
+        } else {
+          const total = Math.max(1, definition.reloadMs);
+          const remaining = Math.max(0, entry.weapon.reloadEnd - Date.now());
+          entry.progress.style.width = `${Math.max(0, 100 - (remaining / total) * 100)}%`;
+        }
       } else {
-        const total = Math.max(1, definition.reloadMs);
-        const remaining = Math.max(0, weapon.reloadEnd - Date.now());
-        this.refs.gameReload.style.width = `${Math.max(0, 100 - (remaining / total) * 100)}%`;
+        entry.name.textContent = "Empty";
+        entry.name.style.color = "";
+        entry.ammo.textContent = "find a weapon";
+        entry.progress.style.width = "0%";
       }
     }
 
-    if (snapshot.self.use) {
-      const duration = Math.max(1, snapshot.self.use.endsAt - snapshot.self.use.startedAt);
-      const remaining = Math.max(0, snapshot.self.use.endsAt - Date.now());
-      const progress = Math.max(0, Math.min(100, 100 - (remaining / duration) * 100));
-      this.refs.gameConsumable.textContent =
-        `${snapshot.self.use.id.replaceAll("_", " ")} ${Math.round(progress)}%`;
+    const melee = snapshot.self.melee;
+    if (melee) {
+      const rarity = RARITY_DEFINITIONS[melee];
+      this.refs.gameMeleeName.textContent = `${rarity.name} Melee`;
+      this.refs.gameMeleeName.style.color = rarity.color;
     } else {
-      this.refs.gameConsumable.textContent = snapshot.self.cons
-        ? `${snapshot.self.cons.id.replaceAll("_", " ")} x${snapshot.self.cons.count}`
-        : "no consumable";
+      this.refs.gameMeleeName.textContent = "Melee";
+      this.refs.gameMeleeName.style.color = "";
     }
 
-    const active = snapshot.self.ab.active;
-    if (active) {
-      const remaining = Math.max(0, active.cdEnd - Date.now());
-      this.refs.gameActiveAbility.textContent =
-        remaining > 0
-          ? `Q ${abilityName(active.id)} ${Math.ceil(remaining / 1_000)}s`
-          : `Q ${abilityName(active.id)} ready`;
+    const use = snapshot.self.use;
+    const usingConsumable = use !== null && snapshot.self.cons !== null && use.id === snapshot.self.cons.id;
+    if (usingConsumable && use) {
+      const duration = Math.max(1, use.endsAt - use.startedAt);
+      const remaining = Math.max(0, use.endsAt - Date.now());
+      const progress = Math.max(0, Math.min(100, 100 - (remaining / duration) * 100));
+      this.refs.gameConsumableName.textContent = use.id.replaceAll("_", " ");
+      this.refs.gameConsumableCount.textContent = `${Math.round(progress)}%`;
+      this.refs.gameConsumableProgress.style.width = `${progress}%`;
+    } else if (snapshot.self.cons) {
+      this.refs.gameConsumableName.textContent = snapshot.self.cons.id.replaceAll("_", " ");
+      this.refs.gameConsumableCount.textContent = `x${snapshot.self.cons.count}`;
+      this.refs.gameConsumableProgress.style.width = "0%";
     } else {
-      this.refs.gameActiveAbility.textContent = "Q ability empty";
+      this.refs.gameConsumableName.textContent = "Empty";
+      this.refs.gameConsumableCount.textContent = "no item";
+      this.refs.gameConsumableProgress.style.width = "0%";
     }
+
+    const ability = snapshot.self.ab.active;
+    if (ability) {
+      const remaining = Math.max(0, ability.cdEnd - Date.now());
+      this.refs.gameAbilityName.textContent = `${abilityName(ability.id)} L${ability.lvl}`;
+      this.refs.gameAbilityMeta.textContent =
+        remaining > 0 ? `${Math.ceil(remaining / 1_000)}s` : "ready";
+      this.refs.gameAbilityProgress.style.width = "0%";
+      this.refs.gameAbilityProgress.style.opacity = remaining > 0 ? "0" : "1";
+      this.refs.gameAbilityProgress.style.background = "var(--lime)";
+      this.refs.gameAbilityProgress.style.width = remaining > 0 ? "0%" : "100%";
+    } else {
+      this.refs.gameAbilityName.textContent = "No ability";
+      this.refs.gameAbilityMeta.textContent = "--";
+      this.refs.gameAbilityProgress.style.width = "0%";
+    }
+
     this.refs.gamePassiveAbilities.textContent =
       snapshot.self.ab.passives.length > 0
         ? snapshot.self.ab.passives
-            .map((passive) => `${abilityName(passive.id)} ${passive.lvl}`)
+            .map((passive) => `${abilityName(passive.id)} L${passive.lvl}`)
             .join(" · ")
-        : "passives 0/2";
+        : "No passives yet";
 
     const nearbyLoot = snapshot.loot
       .map((loot) => ({
@@ -1050,25 +1250,65 @@ export class LobbyUI {
       .filter((entry) => entry.distance <= 48)
       .sort((a, b) => a.distance - b.distance)[0]?.loot;
 
-    if (nearbyLoot) {
-      const label = nearbyLoot.k === "weapon"
-        ? `${nearbyLoot.r ? `${RARITY_DEFINITIONS[nearbyLoot.r].name} ` : ""}${WEAPON_DEFINITIONS[nearbyLoot.item as keyof typeof WEAPON_DEFINITIONS]?.name ?? nearbyLoot.item}`
-        : `${nearbyLoot.item.replaceAll("_", " ")}${nearbyLoot.n && nearbyLoot.n > 1 ? ` x${nearbyLoot.n}` : ""}`;
-      this.refs.gamePrompt.textContent =
-        nearbyLoot.k === "ammo" || nearbyLoot.k === "armor"
-          ? `${label} — auto pickup`
-          : `E  Pick up ${label}`;
+    const meleeLoot =
+      nearbyLoot?.k === "weapon" && nearbyLoot.item === "melee" ? nearbyLoot : null;
+    const meleeUpgrade =
+      meleeLoot !== null &&
+      meleeLoot.r !== null &&
+      snapshot.self.melee !== null &&
+      RARITY_ORDER.indexOf(meleeLoot.r) > RARITY_ORDER.indexOf(snapshot.self.melee);
+
+    if (nearbyLoot && (!meleeLoot || meleeUpgrade)) {
+      let prompt: string;
+      if (nearbyLoot.k === "powerup") {
+        const name = abilityName(nearbyLoot.item);
+        const offered = nearbyLoot.lvl === 2 ? "L2" : "L1";
+        if (isActiveAbilityId(nearbyLoot.item)) {
+          const active = snapshot.self.ab.active;
+          if (!active) {
+            prompt = `E / RMB  Pick up ${name} ${offered}`;
+          } else if (active.id === nearbyLoot.item) {
+            prompt = active.lvl >= 2 ? `${name} is already maxed` : `E / RMB  Upgrade ${name} to L2`;
+          } else {
+            prompt = `E / RMB  Replace ${abilityName(active.id)} L${active.lvl} with ${name} ${offered}`;
+          }
+        } else {
+          const existing = snapshot.self.ab.passives.find((passive) => passive.id === nearbyLoot.item);
+          if (existing) {
+            prompt = existing.lvl >= 2 ? `${name} is already maxed` : `E / RMB  Upgrade ${name} to L2`;
+          } else if (snapshot.self.ab.passives.length < 2) {
+            prompt = `E / RMB  Pick up ${name} ${offered}`;
+          } else {
+            let replaceIndex = 0;
+            for (let index = 1; index < snapshot.self.ab.passives.length; index += 1) {
+              if ((snapshot.self.ab.passives[index]?.lvl ?? 0) < (snapshot.self.ab.passives[replaceIndex]?.lvl ?? 0)) {
+                replaceIndex = index;
+              }
+            }
+            const replaced = snapshot.self.ab.passives[replaceIndex];
+            prompt = replaced
+              ? `E / RMB  Replace ${abilityName(replaced.id)} L${replaced.lvl} with ${name} ${offered}`
+              : `E / RMB  Pick up ${name} ${offered}`;
+          }
+        }
+      } else {
+        const label = nearbyLoot.k === "weapon"
+          ? `${nearbyLoot.r ? `${RARITY_DEFINITIONS[nearbyLoot.r].name} ` : ""}${WEAPON_DEFINITIONS[nearbyLoot.item as keyof typeof WEAPON_DEFINITIONS]?.name ?? nearbyLoot.item}`
+          : `${nearbyLoot.item.replaceAll("_", " ")}${nearbyLoot.n && nearbyLoot.n > 1 ? ` x${nearbyLoot.n}` : ""}`;
+        prompt =
+          nearbyLoot.k === "ammo" || nearbyLoot.k === "armor"
+            ? `${label} — auto pickup`
+            : `E / RMB  Pick up ${label}${meleeUpgrade ? " upgrade" : ""}`;
+      }
+      this.refs.gamePrompt.textContent = prompt;
       this.refs.gamePrompt.classList.remove("hidden");
     } else {
       this.refs.gamePrompt.classList.add("hidden");
     }
 
-    if (!snapshot.self.alive) {
-      this.refs.gameHint.textContent = "Eliminated. Waiting for results...";
-    } else {
-      this.refs.gameHint.textContent =
-        "WASD move · mouse fire · R reload · 1/2 swap · E pickup · 3 consumable · Q ability · Tab scores";
-    }
+    this.refs.gameHint.textContent = snapshot.self.alive
+      ? "WASD move · LMB fire · R reload · 1/2 or wheel swap · F melee · E/right-click interact · Q ability · 3 consumable · Tab scores"
+      : "Eliminated. Waiting for results...";
 
     if (!this.refs.gameScoreboard.classList.contains("hidden")) {
       this.renderScoreboard(snapshot);
@@ -1085,7 +1325,7 @@ export class LobbyUI {
         place: snapshot.self.place,
       },
       ...snapshot.players.map((player) => ({
-        name: player.name,
+        name: player.bot ? `${player.name} [BOT]` : player.name,
         stats: player.stats,
         alive: player.alive,
         place: player.place,
@@ -1152,7 +1392,7 @@ export class LobbyUI {
         const tr = document.createElement("tr");
         const values = [
           String(result.placement),
-          result.name,
+          result.bot ? `${result.name} [BOT]` : result.name,
           String(result.kills),
           String(result.npcKills),
           String(Math.round(result.damage)),
@@ -1244,6 +1484,7 @@ export class LobbyUI {
 
   private stopGame(): void {
     this.gameRequestId += 1;
+    document.body.classList.remove("in-match");
     this.clearGameCountdown();
     this.gameSession?.destroy();
     this.gameSession = null;
@@ -1343,11 +1584,7 @@ export class LobbyUI {
         startsAt: message.match.startsAt,
         seed: message.match.seed,
         mapHash: message.match.mapHash,
-        players: message.lobby.players.map((player) => ({
-          id: player.id,
-          name: player.name,
-          colorIndex: player.colorIndex,
-        })),
+        players: message.match.players,
         config: {
           tickRate: message.match.tickRate,
           snapshotRate: message.match.snapshotRate,
@@ -1475,19 +1712,19 @@ export class LobbyUI {
       const full = info.players >= info.maxPlayers;
       this.refs.serverPill.dataset.status = "open";
       this.refs.serverPillText.textContent = this.lobby ? "In lobby" : "Server online";
-      summary.textContent = `${info.name} · v${info.version} · ${info.players}/${info.maxPlayers} online${
+      summary.textContent = `${info.name} · ${info.players}/${info.maxPlayers} online${
         info.passwordRequired ? " · password protected" : ""
       }${info.matchState !== "lobby" ? ` · ${formatMatchState(info.matchState).toLowerCase()}` : ""}`;
       if (full) {
         summary.classList.add("is-warning");
         summary.textContent += " · full";
       }
-      summary.title = `Protocol v${info.protocol} · build ${info.build}`;
+      summary.title = info.name;
     } else if (this.welcome) {
       this.refs.serverPill.dataset.status = "open";
       this.refs.serverPillText.textContent = "In lobby";
-      summary.textContent = `${this.welcome.server.name} · connected via WebSocket`;
-      summary.title = `Protocol v${this.welcome.protocol}`;
+      summary.textContent = `${this.welcome.server.name} · connected`;
+      summary.title = this.welcome.server.name;
     } else {
       this.refs.serverPill.dataset.status = "closed";
       this.refs.serverPillText.textContent = "Server offline";
@@ -1508,6 +1745,7 @@ export class LobbyUI {
       this.refs.lobbyLede.textContent = "Join a server to see the lobby roster.";
       this.refs.startButton.disabled = true;
       this.refs.startHint.textContent = "Join a server to start a match.";
+      this.refs.botControl.classList.add("hidden");
       this.renderStats();
       return;
     }
@@ -1515,7 +1753,9 @@ export class LobbyUI {
     const me = lobby.players.find((player) => player.id === this.client.playerId);
     const host = lobby.players.find((player) => player.id === lobby.hostId);
     const count = lobby.players.length;
-    const remaining = Math.max(0, lobby.minPlayers - count);
+    const effectiveBots = Math.min(lobby.bots, Math.max(0, lobby.maxPlayers - count));
+    const totalParticipants = count + effectiveBots;
+    const remaining = Math.max(0, lobby.minPlayers - totalParticipants);
     const isHost = lobby.hostId !== null && lobby.hostId === this.client.playerId;
 
     this.refs.lobbyTitle.textContent = formatMatchState(lobby.matchState);
@@ -1524,21 +1764,28 @@ export class LobbyUI {
       const hostText = host ? `Hosted by ${host.name}.` : "No host yet.";
       const waitText =
         remaining > 0
-          ? `Waiting for ${remaining} more player${remaining === 1 ? "" : "s"}.`
-          : "Enough players are ready.";
-      this.refs.lobbyLede.textContent = `${hostText} ${waitText} ${count}/${lobby.maxPlayers} in the lobby.`;
+          ? `Waiting for ${remaining} more participant${remaining === 1 ? "" : "s"}.`
+          : "Enough participants are ready.";
+      const botText =
+        effectiveBots > 0
+          ? `${count} human${count === 1 ? "" : "s"} + ${effectiveBots} bot${effectiveBots === 1 ? "" : "s"}`
+          : `${count}/${lobby.maxPlayers} humans`;
+      this.refs.lobbyLede.textContent = `${hostText} ${waitText} ${botText} in the lobby.`;
     } else {
-      this.refs.lobbyLede.textContent = `${host ? `Hosted by ${host.name}. ` : ""}${count}/${lobby.maxPlayers} players.`;
+      this.refs.lobbyLede.textContent = `${host ? `Hosted by ${host.name}. ` : ""}${totalParticipants}/${lobby.maxPlayers} participants.`;
     }
 
-    this.refs.rosterTitle.textContent = `Players · ${count}/${lobby.maxPlayers}`;
+    this.refs.rosterTitle.textContent = effectiveBots > 0
+      ? `Humans · ${count} + ${effectiveBots} bot${effectiveBots === 1 ? "" : "s"}`
+      : `Players · ${count}/${lobby.maxPlayers}`;
     this.renderPlayers(lobby);
+    this.renderBotControl(lobby, isHost);
 
     const canStart = lobby.matchState === "lobby" && isHost && lobby.canStart;
     this.refs.startButton.disabled = !canStart;
     this.refs.startButton.title = canStart
       ? "Generate the arena and start the countdown."
-      : "Only the host can start, and at least two players are required.";
+      : "Only the host can start, and at least two participants are required.";
 
     if (lobby.matchState !== "lobby") {
       this.refs.startHint.textContent = `Match state: ${formatMatchState(lobby.matchState)}.`;
@@ -1547,9 +1794,9 @@ export class LobbyUI {
         ? `Only ${host.name} can start the match.`
         : "Waiting for a host.";
     } else if (remaining > 0) {
-      this.refs.startHint.textContent = `Waiting for ${remaining} more player${
+      this.refs.startHint.textContent = `Waiting for ${remaining} more participant${
         remaining === 1 ? "" : "s"
-      }.`;
+      }. Add bots to fill the arena.`;
     } else {
       this.refs.startHint.textContent = "Ready. Launch the countdown when everyone is set.";
     }
@@ -1559,6 +1806,26 @@ export class LobbyUI {
     }
 
     this.renderServerInfo();
+  }
+
+  private renderBotControl(lobby: LobbyState, isHost: boolean): void {
+    const editable = lobby.matchState === "lobby" && isHost;
+    this.refs.botControl.classList.toggle("hidden", lobby.matchState !== "lobby");
+    this.refs.botControl.classList.toggle("is-readonly", !isHost);
+    this.refs.botMinus.disabled = !editable || lobby.bots <= 0;
+    this.refs.botPlus.disabled = !editable || lobby.bots >= lobby.maxBots;
+    this.refs.botCountInput.disabled = !editable;
+    this.refs.botCountInput.max = String(lobby.maxBots);
+    if (document.activeElement !== this.refs.botCountInput) {
+      this.refs.botCountInput.value = String(lobby.bots);
+    }
+    if (lobby.matchState !== "lobby") {
+      this.refs.botHint.textContent = `Bots locked for this match: ${lobby.bots}.`;
+    } else if (isHost) {
+      this.refs.botHint.textContent = `Bots fill empty slots. ${lobby.bots}/${lobby.maxBots} selected.`;
+    } else {
+      this.refs.botHint.textContent = `Only the host can change bots. ${lobby.bots} selected.`;
+    }
   }
 
   private renderPlayers(lobby: LobbyState): void {
@@ -1608,7 +1875,7 @@ export class LobbyUI {
     const server = info ?? this.welcome?.server ?? null;
     const lobby = this.lobby;
 
-    this.refs.serverName.textContent = server?.name ?? "BRR Server";
+    this.refs.serverName.textContent = server?.name ?? "Rogueyale Server";
     this.refs.statPlayers.textContent = lobby
       ? `${lobby.players.length}/${lobby.maxPlayers}`
       : info
@@ -1616,11 +1883,6 @@ export class LobbyUI {
         : "--";
     this.refs.statLatency.textContent =
       this.latencyMs === null ? "--" : `${Math.round(this.latencyMs)} ms`;
-    this.refs.statProtocol.textContent = `v${info?.protocol ?? PROTOCOL_VERSION}`;
-    this.refs.statBuild.textContent = server
-      ? `${server.version} · ${server.build}`
-      : `v${__APP_VERSION__}`;
-    this.refs.statBuild.title = server ? `Server build ${server.build}` : "";
   }
 
   private renderLatency(): void {

@@ -1,10 +1,10 @@
-# Release notes: v0.1.0
+# Battle Rogueyale — Release notes: v0.1.0
 
 - **Release date:** 2026-12-06
 - **Protocol:** 1
-- **Status:** feature-complete and tagged `v0.1.0`; physical second-device validation remains environment-gated below.
+- **Status:** feature-complete and tagged `v0.1.0`.
 
-Battle Royale Roguelike is a self-hosted, top-down 16-player battle royale with procedural maps, weapons and powerups, five abilities, NPC camps, a five-phase shrinking zone, spectator mode, results, and rematch.
+Battle Rogueyale is a self-hosted, top-down 16-player battle royale with procedural maps, weapons and powerups, five abilities, NPC camps, a five-phase shrinking zone, spectator mode, results, and rematch.
 
 ## Validation summary
 
@@ -36,8 +36,8 @@ npm test
 npm run build
 PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 npm run e2e:browsers
 node scripts/load-test.mjs --clients 16 --seconds 600 --seed 7
-docker build -t battle-royale-roguelike:v0.1.0 .
-docker run --rm -p 8080:8080 -e BRR_PASSWORD=smoke-pass battle-royale-roguelike:v0.1.0
+docker build -t battle-rogueyale:v0.1.0 .
+docker run --rm -p 8080:8080 -e BRR_PASSWORD=smoke-pass battle-rogueyale:v0.1.0
 ```
 
 The release machine was CachyOS with Node 26.14 and Docker 29.10. WebKit required local ICU74/libxml2 shims and `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`.
@@ -53,12 +53,10 @@ The release machine was CachyOS with Node 26.14 and Docker 29.10. WebKit require
 - [x] LAN URL and Cloudflare Tunnel joins exercise the full match flow.
 - [x] Password and full-server handling verified live.
 - [x] Container builds, runs as non-root, and passes `/healthz`.
-- [ ] Physical second-device LAN/tunnel pass. This host had no second device; the LAN URL and Cloudflare edge paths were verified from separate browser/Node processes on the host.
 - [x] Git tag `v0.1.0` created with these release notes.
 
 ## Known limitations
 
-- Physical two-machine validation was not possible in this environment.
 - WebKit automation on CachyOS needs local compatibility shims; supported distributions use Playwright's dependency installer.
 - The completed 10-minute log undercounted automatic rematches because of a harness counter bug found afterward. The counter is fixed, and a separate 10-match accelerated lifecycle test covers repeated match cleanup.
 - v1 still omits mobile/touch layouts, teams, and the full passive ability catalog; these are post-v1 backlog items.

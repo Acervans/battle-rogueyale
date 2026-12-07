@@ -4,12 +4,14 @@ import type { FastifyInstance } from "fastify";
 
 import {
   COUNTDOWN_MS,
+  CRATE_MAX_HP,
   CRATE_RADIUS,
   RESULTS_MS,
   ZONE_PHASES,
   INPUT_BUTTON_FIRE,
   INTEREST_RADIUS,
   LOOT_INTEREST_RADIUS,
+  PLAYER_COLORS,
   PLAYER_RADIUS,
   SNAPSHOT_RATE,
   TICK_RATE,
@@ -24,6 +26,8 @@ import {
   abilityName,
   circleBlocked,
   isAbilityId,
+  isActiveAbilityId,
+  isPassiveAbilityId,
   npcStats,
   FLOOR_AMMO_TYPES,
   LOOTABLE_WEAPONS,
@@ -37,12 +41,14 @@ import {
   mapHash,
   meleeConeContains,
   normalizeAngle,
+  RARITY_ORDER,
   rollRarity,
   sampleNextZoneCircle,
   segmentCircleHit,
   segmentRectHit,
   spreadAngle,
   stepPlayerMovement,
+  uniqueName,
   weaponStats,
   type AbilityState,
   type ActiveAbilityId,
@@ -95,10 +101,33 @@ interface RuntimeWeapon {
   nextFireAt: number;
 }
 
+interface BotTarget {
+  kind: "player" | "npc";
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  distance: number;
+}
+
+interface BotRuntime {
+  strafe: 1 | -1;
+  goalX: number;
+  goalY: number;
+  goalKind: "fight" | "loot" | "zone" | "roam";
+  lootId: number | null;
+  nextGoalAt: number;
+  lastX: number;
+  lastY: number;
+  lastProgressAt: number;
+}
+
 interface MatchPlayerState {
   id: number;
   name: string;
   colorIndex: number;
+  bot: BotRuntime | null;
   body: {
     x: number;
     y: number;
@@ -114,6 +143,7 @@ interface MatchPlayerState {
   lastReceivedSeq: number;
   lastAckSeq: number;
   weapons: [RuntimeWeapon | null, RuntimeWeapon | null];
+  melee: RuntimeWeapon;
   slot: 1 | 2;
   consumable: { id: string; count: number } | null;
   use: ConsumableRuntime | null;
@@ -142,6 +172,7 @@ interface LootEntity {
   ammo: number | null;
   reserve: number | null;
   count: number | null;
+  level: number | null;
   lockedTo: number | null;
   lockUntil: number;
 }
@@ -236,10 +267,24 @@ const INPUT_STALE_MS = 500;
 const SWAP_MS = 250;
 const SPAWN_PROTECTION_MS = 2_000;
 const AUTO_RELOAD_DELAY_MS = 300;
-const CRATE_HP = 100;
 const LOOT_PICKUP_RADIUS = 48;
 const LOOT_DROP_LOCK_MS = 2_000;
 const ARMOR_PLATE_AMOUNT = 25;
+const BOT_ID_BASE = 900_000;
+const BOT_ENGAGE_RADIUS = 850;
+const BOT_NPC_ENGAGE_RADIUS = 430;
+const BOT_LOOT_RADIUS = 520;
+const BOT_SAFE_MARGIN = 70;
+const BOT_NAMES = [
+  "Astra",
+  "Cinder",
+  "Echo",
+  "Nova",
+  "Rook",
+  "Vex",
+  "Wraith",
+  "Zephyr",
+] as const;
 
 function round(value: number, digits: number): number {
   const factor = 10 ** digits;
@@ -265,7 +310,11 @@ function createWeapon(id: WeaponId, rarity: Rarity, reserve: number | null): Run
 }
 
 function startingWeapons(): [RuntimeWeapon | null, RuntimeWeapon | null] {
-  return [createWeapon("pistol", "common", 24), createWeapon("melee", "common", null)];
+  return [createWeapon("pistol", "common", 24), null];
+}
+
+function startingMelee(): RuntimeWeapon {
+  return createWeapon("melee", "common", null);
 }
 
 function serializeWeapon(weapon: RuntimeWeapon | null): WeaponState | null {
@@ -377,11 +426,15 @@ export class Match {
     }
 
     const roster = this.lobby.getPlayers().filter((player) => player.connected);
-    if (roster.length < this.config.minPlayers) {
+    const botCount = Math.min(
+      this.lobby.botCount,
+      Math.max(0, this.config.maxPlayers - roster.length),
+    );
+    if (roster.length + botCount < this.config.minPlayers) {
       return {
         ok: false,
         code: "NOT_ENOUGH_PLAYERS",
-        message: `At least ${this.config.minPlayers} players are required.`,
+        message: `At least ${this.config.minPlayers} participants are required.`,
       };
     }
 
@@ -427,46 +480,50 @@ export class Match {
     this.zone = null;
     this.lastZoneDamageAt = 0;
     this.lastResults = null;
-    for (const crate of map.crates) this.crateHp.set(crate.id, CRATE_HP);
+    for (const crate of map.crates) this.crateHp.set(crate.id, CRATE_MAX_HP);
     for (const point of map.lootSpawns) this.spawnFloorLoot(point.x, point.y);
 
+    const takenNames = roster.map((player) => player.name);
     roster.forEach((player, index) => {
-      const spawn = map.spawns[index % map.spawns.length] ?? {
-        x: map.worldSize / 2,
-        y: map.worldSize / 2,
-      };
-      this.players.set(player.id, {
-        id: player.id,
-        name: player.name,
-        colorIndex: player.colorIndex,
-        body: { x: spawn.x, y: spawn.y, vx: 0, vy: 0 },
-        aim: 0,
-        alive: true,
-        hp: 100,
-        armor: 0,
-        overshield: 0,
-        lastInputAt: 0,
-        lastReceivedSeq: 0,
-        lastAckSeq: 0,
-        weapons: startingWeapons(),
-        slot: 1,
-        consumable: { id: "bandage", count: 1 },
-        use: null,
-        activeAbility: null,
-        passives: [],
-        overshieldUntil: 0,
-        lastDamageAt: 0,
-        stats: { kills: 0, npcKills: 0, damage: 0 },
-        reloadEnd: null,
-        swapEnd: 0,
-        firing: false,
-        invulnerableUntil: startsAt + SPAWN_PROTECTION_MS,
-        place: null,
-        deathAt: null,
-        abilitiesCollected: 0,
-        spectating: null,
-      });
+      this.players.set(
+        player.id,
+        this.createPlayerState(
+          player.id,
+          player.name,
+          player.colorIndex,
+          index,
+          startsAt,
+          null,
+        ),
+      );
     });
+
+    for (let index = 0; index < botCount; index += 1) {
+      const name = uniqueName(`BOT ${BOT_NAMES[index % BOT_NAMES.length]}`, takenNames);
+      takenNames.push(name);
+      const id = BOT_ID_BASE + index;
+      this.players.set(
+        id,
+        this.createPlayerState(
+          id,
+          name,
+          (roster.length + index) % PLAYER_COLORS.length,
+          roster.length + index,
+          startsAt,
+          {
+            strafe: index % 2 === 0 ? 1 : -1,
+            goalX: map.worldSize / 2,
+            goalY: map.worldSize / 2,
+            goalKind: "roam",
+            lootId: null,
+            nextGoalAt: 0,
+            lastX: 0,
+            lastY: 0,
+            lastProgressAt: startsAt,
+          },
+        ),
+      );
+    }
 
     this.lobby.setMatchState("countdown", startsAt);
 
@@ -476,10 +533,11 @@ export class Match {
       startsAt,
       seed: map.seed,
       mapHash: this.currentHash,
-      players: roster.map((player) => ({
+      players: Array.from(this.players.values()).map((player) => ({
         id: player.id,
         name: player.name,
         colorIndex: player.colorIndex,
+        bot: player.bot !== null,
       })),
       config,
     };
@@ -491,7 +549,7 @@ export class Match {
     this.countdownTimer.unref();
 
     this.log.info(
-      { seed: map.seed, mapHash: this.currentHash, players: roster.length },
+      { seed: map.seed, mapHash: this.currentHash, players: this.players.size, bots: botCount },
       "match countdown started",
     );
 
@@ -537,9 +595,12 @@ export class Match {
       }
     }
 
-    if (this.phase === "countdown" && this.players.size < this.config.minPlayers) {
+    if (
+      this.phase === "countdown" &&
+      (this.players.size < this.config.minPlayers || this.humanCount() === 0)
+    ) {
       this.cancelToLobby("not enough players during countdown");
-    } else if (this.phase === "active" && this.players.size === 0) {
+    } else if (this.phase === "active" && this.humanCount() === 0) {
       this.cancelToLobby("all players left the match");
     } else if (this.phase === "active") {
       this.checkMatchEnd(Date.now());
@@ -548,6 +609,14 @@ export class Match {
 
   hasPlayer(playerId: number): boolean {
     return this.players.has(playerId);
+  }
+
+  private humanCount(): number {
+    let count = 0;
+    for (const player of this.players.values()) {
+      if (player.bot === null) count += 1;
+    }
+    return count;
   }
 
   queueEvent(event: GameEvent): void {
@@ -570,6 +639,12 @@ export class Match {
       tickRate: TICK_RATE,
       snapshotRate: SNAPSHOT_RATE,
       worldSize: WORLD_SIZE,
+      players: Array.from(this.players.values()).map((player) => ({
+        id: player.id,
+        name: player.name,
+        colorIndex: player.colorIndex,
+        bot: player.bot !== null,
+      })),
     };
   }
 
@@ -663,6 +738,7 @@ export class Match {
     const now = Date.now();
     const dt = 1 / TICK_RATE;
 
+    this.updateBots(now);
     for (const player of this.players.values()) {
       const input = this.pendingInputs.get(player.id);
       this.pendingInputs.delete(player.id);
@@ -707,6 +783,460 @@ export class Match {
     if (this.phase === "active" && this.tick % SNAPSHOT_EVERY === 0) this.sendSnapshots();
   }
 
+  private createPlayerState(
+    id: number,
+    name: string,
+    colorIndex: number,
+    spawnIndex: number,
+    startsAt: number,
+    bot: BotRuntime | null,
+  ): MatchPlayerState {
+    const map = this.map;
+    const spawn = map?.spawns[spawnIndex % Math.max(1, map.spawns.length)] ?? {
+      x: WORLD_SIZE / 2,
+      y: WORLD_SIZE / 2,
+    };
+    return {
+      id,
+      name,
+      colorIndex,
+      bot,
+      body: { x: spawn.x, y: spawn.y, vx: 0, vy: 0 },
+      aim: 0,
+      alive: true,
+      hp: 100,
+      armor: 0,
+      overshield: 0,
+      lastInputAt: 0,
+      lastReceivedSeq: 0,
+      lastAckSeq: 0,
+      weapons: startingWeapons(),
+      melee: startingMelee(),
+      slot: 1,
+      consumable: { id: "bandage", count: 1 },
+      use: null,
+      activeAbility: null,
+      passives: [],
+      overshieldUntil: 0,
+      lastDamageAt: 0,
+      stats: { kills: 0, npcKills: 0, damage: 0 },
+      reloadEnd: null,
+      swapEnd: 0,
+      firing: false,
+      invulnerableUntil: startsAt + SPAWN_PROTECTION_MS,
+      place: null,
+      deathAt: null,
+      abilitiesCollected: 0,
+      spectating: null,
+    };
+  }
+
+  private updateBots(now: number): void {
+    if (this.phase !== "active") return;
+    for (const player of this.players.values()) {
+      if (player.bot === null || !player.alive) continue;
+      const input = this.botInput(player, player.bot, now);
+      this.handleInput(player.id, input);
+    }
+  }
+
+  private botInput(player: MatchPlayerState, controller: BotRuntime, now: number): InputMessage {
+    const zone = this.zoneView(now);
+    const zoneDanger = this.botOutsideZone(player, zone);
+    const target = this.findBotTarget(player);
+    const weapon = this.activeWeapon(player);
+    const definition = weapon ? WEAPON_DEFINITIONS[weapon.id] : null;
+    const targetDistance = target?.distance ?? Infinity;
+
+    if (now - controller.lastProgressAt >= 900) {
+      const moved = Math.hypot(player.body.x - controller.lastX, player.body.y - controller.lastY);
+      if (moved < 12 && (target !== null || zoneDanger || controller.lootId !== null)) {
+        controller.strafe = controller.strafe === 1 ? -1 : 1;
+        controller.lootId = null;
+        controller.nextGoalAt = 0;
+      }
+      controller.lastX = player.body.x;
+      controller.lastY = player.body.y;
+      controller.lastProgressAt = now;
+    }
+
+    let moveX = 0;
+    let moveY = 0;
+    let aim = player.aim;
+    let fire = false;
+    let loot: LootEntity | null = null;
+    let interact = false;
+
+    if (zoneDanger) {
+      controller.goalKind = "zone";
+      const angle = (player.id - BOT_ID_BASE) * 2.399963 + now / 8_000;
+      const safeRadius = Math.max(0, zone.r - BOT_SAFE_MARGIN);
+      const ring = safeRadius * 0.5;
+      controller.goalX = zone.cx + Math.cos(angle) * ring;
+      controller.goalY = zone.cy + Math.sin(angle) * ring;
+    } else if (!target) {
+      loot = this.botLootTarget(player, controller, now, zone);
+      if (!loot && now >= controller.nextGoalAt) {
+        const angle = (player.id - BOT_ID_BASE) * 2.399963 + now / 9_000;
+        const radius = Math.max(80, zone.r * 0.62);
+        controller.goalX = zone.cx + Math.cos(angle) * radius;
+        controller.goalY = zone.cy + Math.sin(angle) * radius;
+        controller.goalKind = "roam";
+        controller.nextGoalAt = now + 2_500;
+      }
+    }
+
+    if (zoneDanger) {
+      const steered = this.botSteer(
+        player,
+        controller,
+        controller.goalX - player.body.x,
+        controller.goalY - player.body.y,
+      );
+      moveX = steered.x;
+      moveY = steered.y;
+    } else if (target) {
+      controller.goalKind = "fight";
+      const combat = this.botCombatMove(player, controller, target, definition);
+      const steered = this.botSteer(player, controller, combat.x, combat.y);
+      moveX = steered.x;
+      moveY = steered.y;
+    } else if (loot) {
+      const steered = this.botSteer(player, controller, loot.x - player.body.x, loot.y - player.body.y);
+      moveX = steered.x;
+      moveY = steered.y;
+      controller.lootId = loot.id;
+      const distance = Math.hypot(loot.x - player.body.x, loot.y - player.body.y);
+      if (distance <= LOOT_PICKUP_RADIUS) interact = true;
+    } else {
+      const steered = this.botSteer(player, controller, controller.goalX - player.body.x, controller.goalY - player.body.y);
+      moveX = steered.x;
+      moveY = steered.y;
+    }
+
+    const actions = this.botActions(player, target, now, zoneDanger);
+    if (interact && !actions.includes("interact")) actions.unshift("interact");
+    const channeling = player.use !== null || actions.includes("consumable") || actions.includes("ability");
+
+    if (target) {
+      aim = this.botAimAt(player, target, definition, now);
+      if (!channeling && definition) {
+        const inRange = definition.melee
+          ? target.distance <= definition.range + PLAYER_RADIUS
+          : target.distance <= definition.range * 1.02;
+        const clear = this.botHasClearShot(player, target);
+        const semiAutoBlocked = !definition.automatic && player.firing;
+        fire = inRange && clear && !semiAutoBlocked;
+      }
+    } else if (zoneDanger) {
+      aim = Math.atan2(controller.goalY - player.body.y, controller.goalX - player.body.x);
+    } else if (Math.hypot(moveX, moveY) > 0.01) {
+      aim = Math.atan2(moveY, moveX);
+    }
+
+    const blink = target !== null &&
+      player.activeAbility?.id === "blink" &&
+      now >= player.activeAbility.cdEnd &&
+      target.distance > 420 &&
+      target.distance < 800;
+    if (blink && !zoneDanger) {
+      aim = this.botAimAt(player, target, definition, now);
+      fire = false;
+    }
+
+    return {
+      type: "input",
+      seq: player.lastReceivedSeq + 1,
+      clientTick: this.tick,
+      moveX,
+      moveY,
+      aim,
+      buttons: fire ? INPUT_BUTTON_FIRE : 0,
+      actions,
+    };
+  }
+
+  private botOutsideZone(player: MatchPlayerState, zone: ZoneView): boolean {
+    if (!zone.active) return false;
+    const dx = player.body.x - zone.cx;
+    const dy = player.body.y - zone.cy;
+    return dx * dx + dy * dy > (Math.max(0, zone.r - BOT_SAFE_MARGIN)) ** 2;
+  }
+
+  private botSteer(
+    player: MatchPlayerState,
+    controller: BotRuntime,
+    dx: number,
+    dy: number,
+  ): { x: number; y: number } {
+    const length = Math.hypot(dx, dy);
+    if (length < 0.01) return { x: 0, y: 0 };
+    const world = this.collisionWorld;
+    if (!world) return { x: dx / length, y: dy / length };
+
+    const base = Math.atan2(dy, dx);
+    const probe = 42;
+    const blocked = (angle: number): boolean =>
+      circleBlocked(
+        player.body.x + Math.cos(angle) * probe,
+        player.body.y + Math.sin(angle) * probe,
+        PLAYER_RADIUS,
+        world,
+      );
+
+    if (!blocked(base)) return { x: Math.cos(base), y: Math.sin(base) };
+    const side = controller.strafe;
+    const offsets = [side * 0.6, -side * 0.6, side * 1.1, -side * 1.1, Math.PI * 0.5, -Math.PI * 0.5];
+    for (const offset of offsets) {
+      const angle = base + offset;
+      if (!blocked(angle)) return { x: Math.cos(angle), y: Math.sin(angle) };
+    }
+    return { x: Math.cos(base + side * Math.PI * 0.5), y: Math.sin(base + side * Math.PI * 0.5) };
+  }
+
+  private botCombatMove(
+    player: MatchPlayerState,
+    controller: BotRuntime,
+    target: BotTarget,
+    definition: (typeof WEAPON_DEFINITIONS)[WeaponId] | null,
+  ): { x: number; y: number } {
+    const dx = target.x - player.body.x;
+    const dy = target.y - player.body.y;
+    const distance = Math.max(1, target.distance);
+    const retreating = player.use !== null || player.hp < 26;
+    const side = controller.strafe;
+
+    if (retreating) return { x: -dx - dy * side * 0.7, y: -dy + dx * side * 0.7 };
+    if (!definition || definition.melee) return { x: dx, y: dy };
+
+    const ideal = definition.range * 0.55;
+    if (distance > ideal * 1.2) {
+      return { x: dx - dy * side * 0.25, y: dy + dx * side * 0.25 };
+    }
+    if (distance < ideal * 0.55) {
+      return { x: -dx - dy * side * 0.6, y: -dy + dx * side * 0.6 };
+    }
+    return { x: -dy * side, y: dx * side };
+  }
+
+  private findBotTarget(player: MatchPlayerState): BotTarget | null {
+    let best: BotTarget | null = null;
+    let bestDistance = BOT_ENGAGE_RADIUS * BOT_ENGAGE_RADIUS;
+    for (const other of this.players.values()) {
+      if (other.id === player.id || !other.alive) continue;
+      const dx = other.body.x - player.body.x;
+      const dy = other.body.y - player.body.y;
+      const distanceSq = dx * dx + dy * dy;
+      if (distanceSq >= bestDistance) continue;
+      if (!this.botHasClearShot(player, {
+        kind: "player",
+        id: other.id,
+        x: other.body.x,
+        y: other.body.y,
+        vx: other.body.vx,
+        vy: other.body.vy,
+        distance: Math.sqrt(distanceSq),
+      })) {
+        continue;
+      }
+      bestDistance = distanceSq;
+      best = {
+        kind: "player",
+        id: other.id,
+        x: other.body.x,
+        y: other.body.y,
+        vx: other.body.vx,
+        vy: other.body.vy,
+        distance: Math.sqrt(distanceSq),
+      };
+    }
+    if (best) return best;
+
+    bestDistance = BOT_NPC_ENGAGE_RADIUS * BOT_NPC_ENGAGE_RADIUS;
+    for (const npc of this.npcs.values()) {
+      if (!npc.alive) continue;
+      const dx = npc.body.x - player.body.x;
+      const dy = npc.body.y - player.body.y;
+      const distanceSq = dx * dx + dy * dy;
+      if (distanceSq >= bestDistance) continue;
+      const target: BotTarget = {
+        kind: "npc",
+        id: npc.id,
+        x: npc.body.x,
+        y: npc.body.y,
+        vx: npc.body.vx,
+        vy: npc.body.vy,
+        distance: Math.sqrt(distanceSq),
+      };
+      if (!this.botHasClearShot(player, target)) continue;
+      bestDistance = distanceSq;
+      best = target;
+    }
+    return best;
+  }
+
+  private hasClearShot(ax: number, ay: number, bx: number, by: number): boolean {
+    const world = this.collisionWorld;
+    if (!world) return false;
+    for (const obstacle of world.obstacles) {
+      const hit =
+        obstacle.kind === "rect"
+          ? segmentRectHit(ax, ay, bx, by, obstacle.x, obstacle.y, obstacle.w, obstacle.h)
+          : segmentCircleHit(ax, ay, bx, by, obstacle.x, obstacle.y, obstacle.r);
+      if (hit && hit.t > 0.01 && hit.t < 0.99) return false;
+    }
+    return true;
+  }
+
+  private botHasClearShot(player: MatchPlayerState, target: BotTarget): boolean {
+    return this.hasClearShot(player.body.x, player.body.y, target.x, target.y);
+  }
+
+  private botAimAt(
+    player: MatchPlayerState,
+    target: BotTarget,
+    definition: (typeof WEAPON_DEFINITIONS)[WeaponId] | null,
+    now: number,
+  ): number {
+    const dx = target.x - player.body.x;
+    const dy = target.y - player.body.y;
+    const distance = Math.max(1, Math.hypot(dx, dy));
+    const flight = definition && !definition.melee ? Math.min(0.8, distance / Math.max(1, definition.projectileSpeed)) : 0;
+    const aim = Math.atan2(
+      target.y + target.vy * flight - player.body.y,
+      target.x + target.vx * flight - player.body.x,
+    );
+    return normalizeAngle(aim + Math.sin(now * 0.0023 + player.id * 1.7) * 0.018);
+  }
+
+  private botLootTarget(
+    player: MatchPlayerState,
+    controller: BotRuntime,
+    now: number,
+    zone: ZoneView,
+  ): LootEntity | null {
+    const existing = controller.lootId === null
+      ? null
+      : this.loot.find((item) => item.id === controller.lootId) ?? null;
+    if (existing && this.botWantsLoot(player, existing, now)) {
+      const dx = existing.x - player.body.x;
+      const dy = existing.y - player.body.y;
+      if (dx * dx + dy * dy <= BOT_LOOT_RADIUS * BOT_LOOT_RADIUS) return existing;
+    }
+
+    let best: LootEntity | null = null;
+    let bestDistance = BOT_LOOT_RADIUS * BOT_LOOT_RADIUS;
+    for (const loot of this.loot) {
+      if (!this.botWantsLoot(player, loot, now)) continue;
+      const dx = loot.x - player.body.x;
+      const dy = loot.y - player.body.y;
+      const distanceSq = dx * dx + dy * dy;
+      if (distanceSq >= bestDistance) continue;
+      const zdx = loot.x - zone.cx;
+      const zdy = loot.y - zone.cy;
+      if (zdx * zdx + zdy * zdy > (Math.max(0, zone.r - 30)) ** 2) continue;
+      bestDistance = distanceSq;
+      best = loot;
+    }
+    controller.lootId = best?.id ?? null;
+    return best;
+  }
+
+  private botWantsLoot(player: MatchPlayerState, loot: LootEntity, now: number): boolean {
+    if (loot.lockedTo !== null && loot.lockedTo !== player.id && now < loot.lockUntil) return false;
+    if (loot.kind === "armor") return player.armor < 85;
+    if (loot.kind === "ammo") {
+      if (!(loot.item in AMMO_RESERVE_CAPS)) return false;
+      const type = loot.item as AmmoType;
+      const cap = AMMO_RESERVE_CAPS[type];
+      let reserve = 0;
+      for (const weapon of player.weapons) {
+        if (!weapon || weapon.reserve === null) continue;
+        if (WEAPON_DEFINITIONS[weapon.id].ammo === type) reserve += weapon.reserve;
+      }
+      return reserve < cap * 0.35;
+    }
+    if (loot.kind === "consumable") {
+      if (!isConsumableId(loot.item)) return false;
+      if (!player.consumable) return true;
+      if (player.consumable.id !== loot.item) return true;
+      return player.consumable.count < CONSUMABLE_DEFINITIONS[loot.item].stack;
+    }
+    if (loot.kind === "powerup") {
+      if (!isAbilityId(loot.item)) return false;
+      if (isActiveAbilityId(loot.item)) {
+        return !player.activeAbility || (player.activeAbility.id === loot.item && player.activeAbility.lvl === 1);
+      }
+      const passive = player.passives.find((candidate) => candidate.id === loot.item);
+      return passive ? passive.lvl < 2 : player.passives.length < 2;
+    }
+    if (loot.kind === "weapon") {
+      const freeSlot = player.weapons.some((weapon) => weapon === null);
+      if (freeSlot) return true;
+      const rank = (rarity: Rarity | null): number =>
+        rarity === null ? 0 : ["common", "uncommon", "rare", "epic", "legendary"].indexOf(rarity);
+      const bestCurrent = Math.max(...player.weapons.map((weapon) => rank(weapon?.rarity ?? null)));
+      return rank(loot.rarity) >= bestCurrent;
+    }
+    return false;
+  }
+
+  private botActions(
+    player: MatchPlayerState,
+    target: BotTarget | null,
+    now: number,
+    zoneDanger: boolean,
+  ): InputAction[] {
+    const actions: InputAction[] = [];
+    const ability = player.activeAbility;
+    const targetDistance = target?.distance ?? Infinity;
+
+    if (!player.use && ability && now >= ability.cdEnd && !zoneDanger) {
+      if (ability.id === "heal" && player.hp < 60) actions.push("ability");
+      else if (ability.id === "shield" && player.hp < 90 && targetDistance < 700) actions.push("ability");
+      else if (ability.id === "shockwave" && targetDistance < 190) actions.push("ability");
+      else if (ability.id === "blink" && targetDistance > 420 && targetDistance < 800) actions.push("ability");
+    }
+
+    if (!player.use && player.consumable && !zoneDanger && !actions.includes("ability")) {
+      if (isConsumableId(player.consumable.id)) {
+        const definition = CONSUMABLE_DEFINITIONS[player.consumable.id];
+        if (definition.effect === "heal" && player.hp < 70 && targetDistance > 240) {
+          actions.push("consumable");
+        } else if (definition.effect === "armor" && player.armor < 55 && targetDistance > 300) {
+          actions.push("consumable");
+        }
+      }
+    }
+
+    const weapon = this.activeWeapon(player);
+    if (weapon) {
+      const definition = WEAPON_DEFINITIONS[weapon.id];
+      if (
+        !definition.melee &&
+        weapon.ammo !== null &&
+        weapon.reserve !== null &&
+        weapon.reloadEnd === null &&
+        weapon.ammo < weapon.magazine * 0.3 &&
+        targetDistance > definition.range * 0.9
+      ) {
+        actions.push("reload");
+      }
+      const empty = weapon.ammo !== null && weapon.ammo <= 0 && (weapon.reserve ?? 0) <= 0;
+      if (empty) {
+        const otherSlot = player.slot === 1 ? 2 : 1;
+        const other = player.weapons[otherSlot - 1];
+        if (other && other.ammo !== null && other.ammo > 0) {
+          actions.push(otherSlot === 1 ? "swap1" : "swap2");
+        }
+      } else if (!definition.automatic && player.firing && target === null) {
+        actions.push("reload");
+      }
+    }
+
+    return actions.slice(0, 4);
+  }
+
   private activeWeapon(player: MatchPlayerState): RuntimeWeapon | null {
     return player.weapons[player.slot - 1] ?? null;
   }
@@ -721,6 +1251,9 @@ export class Match {
         break;
       case "swap2":
         this.swapWeapon(player, 2, now);
+        break;
+      case "melee":
+        this.useMelee(player, now);
         break;
       case "consumable":
         this.startConsumable(player, now);
@@ -907,6 +1440,7 @@ export class Match {
       ammo?: number | null;
       reserve?: number | null;
       count?: number | null;
+      level?: number | null;
       lockedTo?: number | null;
       now?: number;
     } = {},
@@ -921,6 +1455,7 @@ export class Match {
       ammo: options.ammo ?? null,
       reserve: options.reserve ?? null,
       count: options.count ?? null,
+      level: options.level ?? null,
       lockedTo: options.lockedTo ?? null,
       lockUntil:
         options.lockedTo === null || options.lockedTo === undefined
@@ -954,7 +1489,7 @@ export class Match {
   ): void {
     const roll = this.rng.next();
     if (roll < 0.4) {
-      const weapon = this.randomWeapon();
+      const weapon = this.rng.next() < 0.15 ? "melee" : this.randomWeapon();
       const rarity = rollRarity(phase, this.rng);
       this.spawnLoot("weapon", weapon, rarity, x, y, {
         ammo: weaponStats(weapon, rarity).magazine,
@@ -1005,6 +1540,19 @@ export class Match {
     }
   }
 
+  private dropPowerup(
+    player: MatchPlayerState,
+    id: ActiveAbilityId | PassiveAbilityId,
+    level: number,
+    now: number,
+  ): void {
+    this.spawnLoot("powerup", id, null, player.body.x + 60, player.body.y, {
+      level,
+      lockedTo: player.id,
+      now,
+    });
+  }
+
   private dropWeapon(
     weapon: RuntimeWeapon,
     x: number,
@@ -1036,6 +1584,11 @@ export class Match {
       if (!weapon || weapon.id === "melee") continue;
       const point = nextPosition();
       this.dropWeapon(weapon, point.x, point.y, killerId, now, false);
+    }
+
+    if (player.melee.rarity !== "common") {
+      const point = nextPosition();
+      this.dropWeapon(player.melee, point.x, point.y, killerId, now, false);
     }
 
     const seenAmmo = new Set<AmmoType>();
@@ -1161,20 +1714,50 @@ export class Match {
     if (loot.kind === "weapon") {
       if (!(loot.item in WEAPON_DEFINITIONS)) return;
       const weaponId = loot.item as WeaponId;
-      let targetSlot = player.weapons[0] === null ? 0 : player.weapons[1] === null ? 1 : -1;
-      if (targetSlot === -1) {
-        targetSlot = player.slot - 1;
-        const replaced = player.weapons[targetSlot];
-        if (replaced) this.dropWeapon(replaced, player.body.x, player.body.y, null, now);
+      const rarity = loot.rarity ?? "common";
+
+      if (weaponId === "melee") {
+        if (RARITY_ORDER.indexOf(rarity) <= RARITY_ORDER.indexOf(player.melee.rarity)) return;
+        const replaced = player.melee;
+        player.melee = createWeapon(weaponId, rarity, null);
+        this.dropWeapon(replaced, player.body.x, player.body.y, null, now, false);
+        this.removeLoot(loot);
+        this.pickupEvent(player, loot);
+        return;
       }
 
-      const rarity = loot.rarity ?? "common";
+      let targetSlot = -1;
+      for (let index = 0; index < player.weapons.length; index += 1) {
+        const equipped = player.weapons[index];
+        if (
+          equipped?.id === weaponId &&
+          RARITY_ORDER.indexOf(rarity) > RARITY_ORDER.indexOf(equipped.rarity)
+        ) {
+          targetSlot = index;
+          break;
+        }
+      }
+      if (targetSlot === -1) {
+        targetSlot = player.weapons[0] === null ? 0 : player.weapons[1] === null ? 1 : -1;
+      }
+      if (targetSlot === -1) {
+        targetSlot = player.slot - 1;
+      }
+      const wasEmpty = player.weapons[targetSlot] === null;
+      const replaced = player.weapons[targetSlot];
+      if (replaced) this.dropWeapon(replaced, player.body.x, player.body.y, null, now);
+
       const replacement = createWeapon(weaponId, rarity, loot.reserve ?? 0);
       if (loot.ammo !== null) replacement.ammo = loot.ammo;
       player.weapons[targetSlot] = replacement;
-      player.slot = (targetSlot + 1) as 1 | 2;
-      player.swapEnd = now + SWAP_MS;
-      player.reloadEnd = null;
+      if (wasEmpty) {
+        player.slot = (targetSlot + 1) as 1 | 2;
+        player.swapEnd = now + SWAP_MS;
+        player.reloadEnd = null;
+      } else if (targetSlot === player.slot - 1) {
+        player.swapEnd = now + SWAP_MS;
+        player.reloadEnd = null;
+      }
       this.removeLoot(loot);
       this.pickupEvent(player, loot);
       return;
@@ -1182,27 +1765,38 @@ export class Match {
 
     if (loot.kind === "powerup") {
       if (!isAbilityId(loot.item)) return;
-      if (loot.item === "blink" || loot.item === "heal" || loot.item === "shield" || loot.item === "shockwave") {
+      const offered = loot.level === 2 ? 2 : 1;
+      if (isActiveAbilityId(loot.item)) {
         if (!player.activeAbility) {
-          player.activeAbility = { id: loot.item, lvl: 1, cdEnd: 0 };
-        } else if (player.activeAbility.id === loot.item && player.activeAbility.lvl === 1) {
+          player.activeAbility = { id: loot.item, lvl: offered, cdEnd: 0 };
+        } else if (player.activeAbility.id === loot.item) {
+          if (player.activeAbility.lvl >= 2) return;
           player.activeAbility.lvl = 2;
         } else {
-          return;
+          if (player.use?.source === "ability") this.cancelConsumable(player, now);
+          const replaced = player.activeAbility;
+          player.activeAbility = { id: loot.item, lvl: offered, cdEnd: 0 };
+          this.dropPowerup(player, replaced.id, replaced.lvl, now);
         }
-      } else if (
-        loot.item === "shield_regen" ||
-        loot.item === "swift" ||
-        loot.item === "overclock" ||
-        loot.item === "fast_hands"
-      ) {
+      } else if (isPassiveAbilityId(loot.item)) {
         const existing = player.passives.find((passive) => passive.id === loot.item);
         if (existing) {
           if (existing.lvl >= 2) return;
           existing.lvl = 2;
+        } else if (player.passives.length < 2) {
+          player.passives.push({ id: loot.item, lvl: offered });
         } else {
-          if (player.passives.length >= 2) return;
-          player.passives.push({ id: loot.item, lvl: 1 });
+          let replaceIndex = 0;
+          for (let index = 1; index < player.passives.length; index += 1) {
+            if ((player.passives[index]?.lvl ?? 0) < (player.passives[replaceIndex]?.lvl ?? 0)) {
+              replaceIndex = index;
+            }
+          }
+          const replaced = player.passives[replaceIndex];
+          if (!replaced) return;
+          player.passives.splice(replaceIndex, 1);
+          player.passives.push({ id: loot.item, lvl: offered });
+          this.dropPowerup(player, replaced.id, replaced.lvl, now);
         }
       } else {
         return;
@@ -1333,6 +1927,36 @@ export class Match {
     this.tryFire(player, weapon, now);
   }
 
+  private useMelee(player: MatchPlayerState, now: number): void {
+    if (player.use) this.cancelConsumable(player, now);
+    this.tryFire(player, player.melee, now);
+  }
+
+  private damageCrate(
+    crate: { id: number; x: number; y: number },
+    damage: number,
+    ownerId: number | null,
+    now: number,
+  ): void {
+    const hp = Math.max(0, (this.crateHp.get(crate.id) ?? 0) - damage);
+    this.crateHp.set(crate.id, hp);
+    if (hp > 0) return;
+
+    this.pendingEvents.push({
+      k: "crate_break",
+      id: crate.id,
+      x: round(crate.x, 1),
+      y: round(crate.y, 1),
+    });
+    this.dropCrateLoot(crate, ownerId, now);
+    if (this.collisionWorld) {
+      this.collisionWorld = {
+        ...this.collisionWorld,
+        crates: this.collisionWorld.crates?.filter((candidate) => candidate.id !== crate.id),
+      };
+    }
+  }
+
   private tryFire(player: MatchPlayerState, weapon: RuntimeWeapon, now: number): void {
     if (now < weapon.nextFireAt || now < player.swapEnd || weapon.reloadEnd !== null) {
       return;
@@ -1364,7 +1988,8 @@ export class Match {
             npc.body.x,
             npc.body.y,
             NPC_DEFINITIONS[npc.kind].radius,
-          )
+          ) &&
+          this.hasClearShot(player.body.x, player.body.y, npc.body.x, npc.body.y)
         ) {
           this.damageNpc(player, npc, stats.damage, now);
         }
@@ -1382,11 +2007,31 @@ export class Match {
             target.body.x,
             target.body.y,
             PLAYER_RADIUS,
-          )
+          ) ||
+          !this.hasClearShot(player.body.x, player.body.y, target.body.x, target.body.y)
         ) {
           continue;
         }
         this.damagePlayer(player, target, stats.damage, weapon.id, now);
+      }
+
+      for (const crate of this.map?.crates ?? []) {
+        if ((this.crateHp.get(crate.id) ?? 0) <= 0) continue;
+        if (
+          meleeConeContains(
+            player.body.x,
+            player.body.y,
+            player.aim,
+            definition.range,
+            definition.coneDeg,
+            crate.x,
+            crate.y,
+            CRATE_RADIUS,
+          ) &&
+          this.hasClearShot(player.body.x, player.body.y, crate.x, crate.y)
+        ) {
+          this.damageCrate(crate, stats.damage, player.id, now);
+        }
       }
       return;
     }
@@ -1565,21 +2210,7 @@ export class Match {
         } else if (hitNpc && source) {
           this.damageNpc(source, hitNpc, projectile.damage, now);
         } else if (hitCrate) {
-          const hp = Math.max(0, (this.crateHp.get(hitCrate.id) ?? 0) - projectile.damage);
-          this.crateHp.set(hitCrate.id, hp);
-          if (hp <= 0) {
-            this.pendingEvents.push({
-              k: "crate_break",
-              id: hitCrate.id,
-              x: round(hitCrate.x, 1),
-              y: round(hitCrate.y, 1),
-            });
-            this.dropCrateLoot(hitCrate, source?.id ?? null, now);
-            this.collisionWorld = {
-              ...this.collisionWorld,
-              crates: this.collisionWorld.crates?.filter((crate) => crate.id !== hitCrate.id),
-            };
-          }
+          this.damageCrate(hitCrate, projectile.damage, source?.id ?? null, now);
         }
 
         this.projectiles.splice(index, 1);
@@ -1751,8 +2382,9 @@ export class Match {
         this.spawnNpcProjectile(npc, target);
       }
     } else if (npc.kind === "brute") {
-      if (distance > definition.range + PLAYER_RADIUS) {
+      if (distance > definition.range + PLAYER_RADIUS || !this.hasClearShot(npc.body.x, npc.body.y, target.body.x, target.body.y)) {
         npc.state = "chase";
+        npc.windupEnd = 0;
         moveX = dx;
         moveY = dy;
       } else {
@@ -1763,7 +2395,10 @@ export class Match {
         if (npc.windupEnd > 0 && now >= npc.windupEnd) {
           npc.windupEnd = 0;
           npc.nextAttackAt = now + definition.attackCooldownMs;
-          if (distance <= definition.range + PLAYER_RADIUS + 8) {
+          if (
+            distance <= definition.range + PLAYER_RADIUS + 8 &&
+            this.hasClearShot(npc.body.x, npc.body.y, target.body.x, target.body.y)
+          ) {
             target.body.vx += (dx / Math.max(1, distance)) * 320;
             target.body.vy += (dy / Math.max(1, distance)) * 320;
             this.damagePlayerFromNpc(npc, target, npc.damage, now);
@@ -1771,7 +2406,7 @@ export class Match {
         }
       }
     } else {
-      if (distance > definition.range - 4) {
+      if (distance > definition.range - 4 || !this.hasClearShot(npc.body.x, npc.body.y, target.body.x, target.body.y)) {
         npc.state = "chase";
         moveX = dx;
         moveY = dy;
@@ -1981,6 +2616,7 @@ export class Match {
       return {
         phase: 1,
         mode: "wait",
+        active: false,
         cx: WORLD_SIZE / 2,
         cy: WORLD_SIZE / 2,
         r: WORLD_SIZE / 2,
@@ -1993,6 +2629,7 @@ export class Match {
     }
 
     const definition = this.zonePhases[zone.phaseIndex];
+    const active = zone.phaseIndex > 0 || zone.mode !== "wait";
     const circle = zone.mode === "shrink"
       ? interpolateZoneCircle(
           zone.shrinkFrom,
@@ -2004,6 +2641,7 @@ export class Match {
     return {
       phase: zone.phaseIndex + 1,
       mode: zone.mode,
+      active,
       cx: round(circle.x, 1),
       cy: round(circle.y, 1),
       r: round(circle.r, 1),
@@ -2011,19 +2649,20 @@ export class Match {
       ncy: round(zone.next.y, 1),
       nr: round(zone.next.r, 1),
       nextAt: zone.mode === "closed" ? null : zone.transitionAt,
-      dps: definition?.dps ?? 0,
+      dps: active ? (definition?.dps ?? 0) : 0,
     };
   }
 
   private applyZoneDamage(now: number): void {
     const zone = this.zone;
     if (!zone) return;
+    const view = this.zoneView(now);
+    if (!view.active) return;
     if (now - this.lastZoneDamageAt < 1_000) return;
     this.lastZoneDamageAt = now;
     const definition = this.zonePhases[zone.phaseIndex];
     if (!definition) return;
 
-    const view = this.zoneView(now);
     for (const player of this.players.values()) {
       if (!player.alive) continue;
       const dx = player.body.x - view.cx;
@@ -2176,6 +2815,7 @@ export class Match {
       .map((player) => ({
         playerId: player.id,
         name: player.name,
+        bot: player.bot !== null,
         placement: player.place ?? (player.alive ? 1 : this.players.size),
         kills: player.stats.kills,
         npcKills: player.stats.npcKills,
@@ -2200,7 +2840,9 @@ export class Match {
 
     this.lastResults = message;
     this.sendSnapshots();
-    for (const player of this.players.values()) this.send(player.id, message);
+    for (const player of this.players.values()) {
+      if (player.bot === null) this.send(player.id, message);
+    }
     this.broadcastLobby();
     this.log.info({ winnerId, draw, results: results.length }, "match ended");
 
@@ -2256,7 +2898,7 @@ export class Match {
 
   private sendSnapshots(): void {
     for (const player of this.players.values()) {
-      this.sendSnapshotTo(player.id);
+      if (player.bot === null) this.sendSnapshotTo(player.id);
     }
     this.sendEvents();
   }
@@ -2273,7 +2915,7 @@ export class Match {
     this.pendingEvents = [];
 
     for (const player of this.players.values()) {
-      this.send(player.id, message);
+      if (player.bot === null) this.send(player.id, message);
     }
   }
 
@@ -2311,6 +2953,7 @@ export class Match {
           slot: 1,
           spectating: spectatorTarget.id,
           weapons: [null, null],
+          melee: null,
           cons: null,
           use: null,
           ab: { active: null, passives: [] },
@@ -2331,6 +2974,7 @@ export class Match {
           slot: player.slot,
           spectating: null,
           weapons: [serializeWeapon(player.weapons[0]), serializeWeapon(player.weapons[1])],
+          melee: player.melee.rarity,
           cons: player.consumable ? { ...player.consumable } : null,
           use: player.use
             ? {
@@ -2359,6 +3003,7 @@ export class Match {
         a: round(other.aim, 3),
         ci: other.colorIndex,
         name: other.name,
+        bot: other.bot !== null,
         alive: other.alive,
         w: other.alive ? (this.activeWeapon(other)?.id ?? null) : null,
         stats: { ...other.stats },
@@ -2409,6 +3054,7 @@ export class Match {
         item: item.item,
         r: item.rarity,
         n: item.count,
+        lvl: item.level,
         x: round(item.x, 1),
         y: round(item.y, 1),
       });

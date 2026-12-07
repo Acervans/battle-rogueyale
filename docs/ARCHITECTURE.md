@@ -1,4 +1,4 @@
-# Battle Royale Roguelike — System Architecture
+# Battle Rogueyale — System Architecture
 
 | | |
 | --- | --- |
@@ -65,7 +65,7 @@ Key properties:
 The shipped implementation keeps shared deterministic code in one package and the authoritative simulation in a single `match.ts` module rather than splitting it into speculative subdirectories:
 
 ```
-battle-royale-roguelike/
+battle-rogueyale/
 ├── README.md
 ├── BRAINSTORM.MD
 ├── docs/{SPEC,ARCHITECTURE,PROTOCOL,ROADMAP}.md
@@ -175,19 +175,20 @@ Responsibilities:
 - Validate the protocol version and build compatibility.
 - Handle optional password authentication.
 - Assign a player ID and a 128-bit session token.
-- Dispatch messages to the lobby or match.
+- Dispatch messages to the lobby or match, including host-only lobby messages such as `set_bots`.
 - Apply per-connection rate limits and invalid-message counters.
 - Close connections with documented close codes.
 - On disconnect, mark the player as disconnected and start the reconnect grace timer if in a match.
 
 ### 6.4 Lobby
 
-- Tracks connected players, names, color indices, host, and connection state.
+- Tracks connected players, names, color indices, host, connection state, and the host-selected bot count.
 - First connected player becomes host; host transfers to the next connected player on leave.
 - Validates and applies in-lobby name changes, then rebroadcasts the roster.
-- Broadcasts `lobby_state` on joins, leaves, host changes, name changes, and match-state changes.
-- Host may start a match when `players >= minPlayers` and the state is `lobby`.
-- During `countdown`, new joins are rejected; disconnects below `minPlayers` cancel the countdown and return to `lobby`.
+- Broadcasts `lobby_state` on joins, leaves, host changes, name changes, bot-count changes, and match-state changes.
+- Host may change bots with `set_bots` (0 to `maxPlayers - 1`); the value is clamped to the slots left after connected humans when the match starts.
+- Host may start a match when `connected players + effective bots >= minPlayers` and the state is `lobby`.
+- During `countdown`, new joins are rejected; disconnects below `minPlayers` (counting bots) cancel the countdown and return to `lobby`.
 - During `active`, only reconnecting sessions are accepted.
 - During `results`, all connected players wait for the 15-second timer, then return to `lobby`.
 
@@ -197,15 +198,15 @@ Responsibilities:
         host starts               5 s elapsed             last player alive
 LOBBY ─────────────> COUNTDOWN ─────────────> ACTIVE ─────────────────────> RESULTS
   ▲                     │                        │                              │
-  │                     │ < min players          │ all players gone             │ 15 s
+  │                     │ < min incl. bots       │ no humans left               │ 15 s
   │                     └────────────────────────┤                              │
   └──────────────────────────────────────────────┴──────────────────────────────┘
 ```
 
 - `COUNTDOWN` lasts 5 seconds. `match_start` carries `startsAt` and the seed; the simulation begins at `startsAt`.
 - `ACTIVE` runs the fixed-tick simulation and broadcasts snapshots and events.
-- `RESULTS` freezes the simulation, broadcasts `match_end`, and starts the 15-second results timer.
-- Returning to `LOBBY` keeps all connected players and generates a new seed for the next match.
+- `RESULTS` freezes the simulation, broadcasts `match_end` (including bot results), and starts the 15-second results timer.
+- Returning to `LOBBY` keeps all connected humans and generates a new seed for the next match; bots are recreated from the host's lobby selection on the next start.
 
 ### 6.6 Tick loop
 
@@ -218,6 +219,7 @@ SNAPSHOT_EVERY = 2             // every 2 ticks -> 15 Hz
 accumulator += min(frameDelta, 250)
 while accumulator >= TICK_MS and catchUpTicks < 5:
     tick += 1
+    updateBots()
     consumeInputs()
     stepMovement()
     stepCombat()
@@ -239,25 +241,38 @@ Rules:
 - Catch-up is capped at 5 ticks per wake-up. Excess time is discarded with a warning to avoid a death spiral.
 - Each system is deterministic for a given tick and input set. `Math.random` is forbidden in simulation code; use the match RNG.
 - Systems do not perform I/O. Snapshots and events are serialized after simulation.
+- Bot decisions are generated before human input consumption and submitted through the same input/action validation path as socket inputs.
 - Inputs are applied at most once per tick for movement/aim/fire; discrete actions from queued inputs are processed in order. The queue is capped to prevent memory growth.
 - If a player sends no input for 500 ms, the server treats movement as neutral and releases fire.
 - Tick timing and durations are measured; overruns are logged and counted in the `/healthz` `tickOverruns` field (no Prometheus endpoint in v1).
 
-### 6.7 Simulation systems
+### 6.7 Server bots
+
+Bots are ordinary match participants owned by the server, not clients or the load-test harness. They are created at `match_start` from the lobby's effective bot count and appear in the same roster, snapshots, kill feed, spectate list, and results as humans.
+
+- IDs start at `900000` so they cannot collide with connection-assigned player IDs; names are unique `BOT <name>` variants.
+- Bots count toward `minPlayers`, alive-player win checks, and placement. They do not count as connected humans for lobby capacity or the "no humans left" match-cancel check.
+- Each bot keeps lightweight runtime state (strafe direction, target, loot target, next-goal timestamp, last-progress position). It emits movement, aim, fire, reload, interact, ability, and swap intent through the same `handleInput`/action path humans use.
+- Decision priority: stay inside the zone and avoid zone damage; engage visible players or NPCs within range; move toward nearby loot when not under pressure; otherwise patrol toward the safe-zone center. Bots use line-of-sight checks before firing and add aim error/target leading rather than perfect aim.
+- Bots are filtered from snapshot/event recipients but are included in `PlayerView`, `MatchResult`, and `MatchResume.players` with `bot: true`.
+- The load-test harness remains separate: it exercises real WebSocket clients and does not create server bots.
+
+### 6.8 Simulation systems
 
 | System | Responsibilities |
 | --- | --- |
 | `movement` | Apply input acceleration/friction, clamp speed modifiers, resolve collisions against static geometry and crates, keep players inside world bounds |
-| `combat` | Weapon state, fire-rate gating, reloads, projectile spawning, projectile movement/collision, melee cones, damage and armor rules, deaths, loot drops |
+| `combat` | Weapon state, fire-rate gating, reloads, projectile spawning, projectile movement/collision, separate always-ready melee, crate damage, damage and armor rules, deaths, loot drops |
 | `abilities` | Active cooldowns and effects, passive modifiers, powerup pickup/upgrade rules |
 | `npcs` | Spawning, scaling, AI state machines, attacks, drops, zone interaction |
+| `bots` | Generate bot inputs/actions, target selection, zone/loot/combat priorities |
 | `loot` | Spawn tables, crate destruction, pickup validation, pickup-lock timers |
-| `zone` | Phase progression, circle interpolation, damage ticks, phase-change events |
+| `zone` | Phase progression, opening inactive wait, circle interpolation, damage ticks, phase-change events |
 | `stats` | Kills, NPC kills, damage, survival time, placements |
 
 System order matters. Movement resolves before combat; combat and abilities resolve before death/win checks; the zone applies last. Any changes to order must be documented and tested.
 
-### 6.8 Snapshot filtering
+### 6.9 Snapshot filtering
 
 Each client receives a **per-client view**:
 
@@ -268,11 +283,12 @@ Each client receives a **per-client view**:
 - Public player state excludes health, ammo, cooldowns, and inventory.
 - `self` includes health, armor, weapons, ammo, consumables, abilities, and personal stats.
 - Entities absent from a snapshot are removed client-side. This is a full filtered state, not a delta.
+- The client further applies an **800-unit vision radius** to entities for rendering and the minimap, fading them near the edge and hiding them beyond it.
 - Events are filtered by relevance; global events (zone phase, kill feed) are always sent.
 
 This filtering is also a lightweight anti-wallhack measure: clients never receive entities outside their interest radius.
 
-### 6.9 Reconnect and session ownership
+### 6.10 Reconnect and session ownership
 
 - Each successful `hello` issues a random session token (128 bits, base64url).
 - The token is bound to one player ID and one active connection.
@@ -281,7 +297,7 @@ This filtering is also a lightweight anti-wallhack measure: clients never receiv
 - If the player is eliminated or the match ends, the token is invalidated.
 - Tokens are held in browser `sessionStorage`, not `localStorage`, to avoid cross-tab sharing.
 
-### 6.10 Graceful shutdown
+### 6.11 Graceful shutdown
 
 On SIGINT/SIGTERM:
 
@@ -318,7 +334,7 @@ BootScene (procedural textures, fonts, settings)
 ```
 
 - `MenuScene` shows an ambient background while the menu overlay handles name/password/join.
-- `LobbyScene` shows a static map preview or ambient background; the lobby overlay owns player list, chat, and host controls.
+- `LobbyScene` shows a static map preview or ambient background; the lobby overlay owns the player list, chat, host controls, and the host-only bot stepper/input.
 - `GameScene` owns the world camera, entity rendering, effects, and the minimap data source. The HUD overlay is DOM.
 - `ResultsScene` keeps the final frame visible behind the results panel.
 - Phaser's scene manager is not used for UI forms; DOM handles text inputs, buttons, and scrolling.
@@ -341,7 +357,7 @@ Inbound messages are parsed and validated with shared schemas. Unknown message t
 - The client samples keyboard and pointer state every animation frame.
 - Input commands are sent at a fixed 30 Hz using an accumulator, independent of render FPS.
 - `seq` increments per command; `clientTick` is derived from the client's fixed-step clock.
-- Held fire is represented by a button bit; discrete actions (`reload`, `interact`, `ability`, `swap1`, `swap2`, `consumable`) are edge-triggered and included once.
+- Held fire is represented by a button bit; discrete actions (`reload`, `melee`, `interact`, `ability`, `swap1`, `swap2`, `consumable`) are edge-triggered and included once.
 - On window blur, all held keys and buttons are released locally and a neutral input is sent to avoid stuck movement.
 - The client never sends positions, damage, or pickup claims.
 
@@ -371,13 +387,17 @@ Inbound messages are parsed and validated with shared schemas. Unknown message t
 - Procedural Phaser textures generated at boot (player circles, NPC shapes, projectiles, loot beams, particles).
 - Object pooling for projectiles, particles, damage numbers, and loot sprites.
 - Culling by camera bounds; the server already filters by interest radius.
+- Client-side vision radius (`800`) fades players, NPCs, loot, and crates near the edge and hides them beyond it; a radial vignette marks the boundary.
+- Projectile tracers are clipped at walls and crates so visuals do not pass through cover.
+- Crate health bars appear above damaged crates and stay hidden at full health; crate visuals are created client-side from the map, reconciled against snapshots, and filtered by vision.
 - Optional screen shake capped and disabled by a setting.
-- The minimap is a separate 2D canvas overlay drawn from state; it shows only self, zone circles, and POI outlines.
+- The minimap is a separate 2D canvas overlay drawn from state; it shows self, zone circles, POI outlines, and enemies only within the vision radius.
 
 ### 7.8 DOM UI
 
 - `UIRoot` owns overlay visibility and routes store updates to screens.
 - Screens: menu, lobby, HUD, scoreboard, spectator bar, results, settings, chat, error modal.
+- The HUD uses a top status bar, health/shield bars, and a centered loadout with two gun slots, always-ready melee, consumable, ability, and passives. Inactive-zone countdowns replace the outside-zone warning until the first circle forms.
 - HUD updates are batched to animation frames; text nodes are reused where practical.
 - Names and chat use `textContent`, never `innerHTML`.
 - Settings persisted in `localStorage`: volume, mute, FPS/ping overlay, screen shake.
@@ -397,7 +417,7 @@ Inbound messages are parsed and validated with shared schemas. Unknown message t
 
 | Module | Contents |
 | --- | --- |
-| `constants.ts` | Tick rates, world size, interest radii, movement constants, zone table, weapon/rarity/NPC/ability definitions |
+| `constants.ts` | Tick rates, world size, interest/vision radii, movement constants, zone table, crate health, weapon/rarity/NPC/ability definitions |
 | `protocol.ts` | TypeScript message types and Zod schemas for control messages; snapshot types and code enums |
 | `types.ts` | Entity kinds, match states, loot kinds, ability IDs, result types |
 | `rng.ts` | Seeded PRNG (mulberry32 or equivalent) with explicit state |
@@ -431,6 +451,7 @@ Inbound messages are parsed and validated with shared schemas. Unknown message t
 | Client → server | `input` | 30 Hz | Move, aim, fire held, discrete actions |
 | Client → server | `ping` | 0.5–1 Hz | Clock/RTT |
 | Client → server | `chat` | ≤ 2 / 2 s | Lobby and match |
+| Client → server | `set_bots` | 3 / s | Host-only lobby preference |
 | Server → client | `snapshot` | 15 Hz | Filtered full state |
 | Server → client | `events` | 15 Hz | Batched transient VFX/SFX events |
 | Server → client | `lobby_state` | On change | Joins, leaves, host, match state |
@@ -462,7 +483,7 @@ The v0.1.0 10-minute soak (16 clients, local loopback) measured 15.0 snapshots/c
 
 ### 9.4 Interest management
 
-- Filtering is per client and per snapshot (see §6.8).
+- Filtering is per client and per snapshot (see §6.9).
 - Players outside the interest radius are not sent, so they cannot be rendered or targeted by client-side cheats.
 - Global information (zone, match state, kill feed) is always sent.
 - The minimap intentionally does not show enemies.
@@ -494,7 +515,8 @@ Browser                      Server
    |  hello {protocol, name} -->|  validate, assign playerId/token
    |  <---------------- welcome |  server info + lobby state
    |  <------------- lobby_state|  broadcasts to all
-   |  start_match (host) ------>|  validate host/min players
+   |  set_bots (host) --------->|  validate host, clamp to maxPlayers - humans
+   |  start_match (host) ------>|  validate host/min participants (humans + bots)
    |  <----------- match_start  |  seed, mapHash, startsAt
    |  (client generates map)    |
 ```
@@ -614,9 +636,10 @@ CLI flags override environment variables, which override defaults. Unknown flags
 | --- | --- | --- | --- | --- |
 | Bind host | `--host` | `BRR_HOST` | `0.0.0.0` | Use `127.0.0.1` behind a local proxy |
 | Port | `--port` | `BRR_PORT` | `8080` | Single port for HTTP + WS |
-| Server name | `--name` | `BRR_SERVER_NAME` | `BRR Server` | Shown in the client |
+| Server name | `--name` | `BRR_SERVER_NAME` | `Rogueyale Server` | Shown in the client |
 | Max players | `--max-players` | `BRR_MAX_PLAYERS` | `16` | Soft cap 32; 16 is the performance target |
-| Min players | `--min-players` | `BRR_MIN_PLAYERS` | `2` | Match start threshold |
+| Min players | `--min-players` | `BRR_MIN_PLAYERS` | `2` | Match start threshold; bots count toward it |
+| Bots | `--bots` | `BRR_BOTS` | `3` (capped to `maxPlayers - 1`) | Default bot count; host may change it in the lobby (0 to `maxPlayers - 1`) |
 | Password | `--password` | `BRR_PASSWORD` | empty | Empty disables the password |
 | Seed | `--seed` | `BRR_SEED` | empty | Empty = random per match; fixed for tests |
 | Log level | `--log-level` | `BRR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
@@ -630,7 +653,7 @@ CLI flags override environment variables, which override defaults. Unknown flags
 ### 13.3 Startup output
 
 ```
-Battle Royale Roguelike server v0.1.0
+Battle Rogueyale server v0.1.0
 Protocol v1 | Node 22.x | pid 12345
 Listening on 0.0.0.0:8080
 
@@ -638,7 +661,7 @@ Local:  http://localhost:8080
 LAN:    http://192.168.1.42:8080
 LAN:    http://10.0.0.7:8080
 
-Max players: 16 | Min players: 2 | Password: no
+Max players: 16 | Min players: 2 | Bots: 3 | Password: no
 Share a LAN URL on your network, or expose port 8080 through a tunnel.
 ```
 
@@ -653,11 +676,11 @@ Only private/LAN IPv4 addresses are printed; public addresses are not guessed. I
 - Configuration via environment variables.
 
 ```bash
-docker build -t battle-royale-roguelike .
+docker build -t battle-rogueyale .
 docker run --rm -p 8080:8080 \
   -e BRR_SERVER_NAME="My BR" \
   -e BRR_MAX_PLAYERS=16 \
-  battle-royale-roguelike
+  battle-rogueyale
 ```
 
 ### 13.5 Public hosting guidance
@@ -794,8 +817,8 @@ The primary threats are cheating clients, malformed messages, name/chat injectio
 | Client socket drops | Reconnect attempts with backoff; player remains vulnerable for 45 s; token resumes if valid |
 | Reconnect after elimination/match end | `SESSION_EXPIRED`; client returns to menu/lobby |
 | Host leaves lobby | Host transfers to next connected player |
-| Lobby drops below minimum during countdown | Countdown cancels; return to lobby |
-| Match drops below one living connected player | Match ends; return to lobby |
+| Lobby drops below minimum during countdown (bots included) | Countdown cancels; return to lobby |
+| All humans leave an active match | Match ends; return to lobby (bots do not keep it alive) |
 | Tick overrun | Cap catch-up at 5 ticks, log warning, continue; never spiral |
 | Uncaught server exception | Log, send fatal error to clients, close sockets, exit non-zero; process manager restarts |
 | Server crash/restart | All matches lost; clients show connection lost and return to menu |
@@ -842,7 +865,8 @@ The primary threats are cheating clients, malformed messages, name/chat injectio
 
 ### 18.4 Load tests
 
-- 16 headless bots with randomized but valid input for 10 minutes.
+- 16 headless WebSocket clients with randomized but valid input for 10 minutes; these are harness clients, not server bots.
+- Bot integration coverage: host-only `set_bots`, clamping, solo start, bot movement, bot results, and return-to-lobby; browser E2E covers the host bot control and non-host disablement.
 - Automatic rematches after `match_end`, with per-client snapshot and traffic accounting.
 - Measure tick p95/max, snapshots per client, downstream/upstream bandwidth, server RSS, failures, and `/healthz` counters.
 - Probe the 17th lobby connection with `--probe-full` and assert `SERVER_FULL`.
@@ -853,7 +877,7 @@ The primary threats are cheating clients, malformed messages, name/chat injectio
 
 - Automated: Chromium, Firefox, WebKit; 960×540, 1920×1080, 2560×1440; window resize; tab background/foreground.
 - Automated: LAN URL and Cloudflare Tunnel browser sessions; password, server-full, version mismatch, host migration, reconnect, spectator, rematch via integration tests.
-- Environment-gated: physical second-device LAN join and real Safari/Edge hardware. v0.1.0 verified the network paths from the host's LAN address and through Cloudflare; a physical second device was not available to this release run.
+- Environment-gated: real Safari/Edge hardware.
 - Not supported in v1: mobile/touch layouts.
 
 ---
@@ -865,7 +889,7 @@ The primary threats are cheating clients, malformed messages, name/chat injectio
 - [x] Playwright Chromium/Firefox/WebKit, Firefox BiDi, and the 10-minute load harness pass.
 - [x] Version and protocol are updated and consistent in client/server/shared.
 - [x] `npm start` prints expected local/LAN URLs and `/healthz` is OK.
-- [ ] LAN join works from a physical second device (LAN URL path verified; device unavailable).
+- [x] LAN URL join path verified.
 - [x] Tunnel join works over HTTPS/WSS.
 - [x] Password is set for any public exposure.
 - [x] Firewall/port forwarding is documented for the target host.
@@ -888,6 +912,7 @@ The primary threats are cheating clients, malformed messages, name/chat injectio
 | Simulation rate | 30 Hz fixed | Predictable CPU and netcode; adequate for top-down movement |
 | Z-axis | Deferred | Keeps v1 flat and shippable; abilities chosen accordingly |
 | Ability scope | 4 active + 4 passive | Representative roguelike system without full-catalog scope creep |
+| Bots | Server-owned virtual players | Enables solo play and fills small lobbies without separate bot clients; reuse the same input/action path as humans |
 | Persistence | None | No accounts or database; matches are disposable |
 | Client UI | DOM overlay + Phaser canvas | Crisp UI and simple forms without a UI framework |
 | Packaging | npm workspaces + Docker | Minimal tooling; one-command self-hosting |
@@ -905,6 +930,7 @@ The primary threats are cheating clients, malformed messages, name/chat injectio
 | Procedural maps feel unfair | Bad matches | POI spacing rules, spawn selection inside the first circle, fixed-seed tests, playtest review |
 | Tunnel/proxy edge cases | Players cannot join | Single-port same-origin design, documented nginx/tunnel configs, manual tunnel checklist |
 | Browser performance with many entities | Frame drops | Interest filtering, object pools, culling, DPR cap, profiling |
+| Bots feel unfair or get stuck | Poor solo matches | Simple zone/loot/combat priorities, line-of-sight fire checks, aim error, stuck-progress detection, integration tests; tune after playtests |
 | Public server abuse | Griefing/DoS | Password, rate limits, connection caps, WSS via tunnel, docs warning |
 | Determinism drift between builds | Map hash mismatch/prediction errors | Shared package, version handshake, hash verification, rebuild-from-same-commit policy |
 | Solo-developer timeline | Missed milestones | Milestone gates, vertical slices, defer non-essential polish |

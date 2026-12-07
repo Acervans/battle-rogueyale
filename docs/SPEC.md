@@ -1,4 +1,4 @@
-# Battle Royale Roguelike — Game & Product Specification
+# Battle Rogueyale — Game & Product Specification
 
 | | |
 | --- | --- |
@@ -14,7 +14,7 @@
 
 ### 1.1 Summary
 
-**Battle Royale Roguelike** (working title) is a top-down 2D, solo free-for-all battle royale for up to **16 players**, played in a desktop browser. A single self-hosted Node.js process serves the game client and the realtime WebSocket on one port. Players join by opening a direct URL such as `http://192.168.1.42:8080` or a tunnel URL; there is no account system, lobby service, or separate client download.
+**Battle Rogueyale** is a top-down 2D, solo free-for-all battle royale for up to **16 players**, played in a desktop browser. A single self-hosted Node.js process serves the game client and the realtime WebSocket on one port. Players join by opening a direct URL such as `http://192.168.1.42:8080` or a tunnel URL; there is no account system, lobby service, or separate client download.
 
 A match combines classic battle-royale pressure — a shrinking zone, contested loot, last player standing — with run-based roguelike progression: NPCs scale as the zone advances and drop powerups that grant a temporary active/passive ability loadout. All progression is reset when the match ends.
 
@@ -40,7 +40,6 @@ A match combines classic battle-royale pressure — a shrinking zone, contested 
 - Accounts, login, profiles, persistent progression, or statistics storage.
 - Matchmaking, server browser, or multiple concurrent matches per process.
 - Teams/duos, revive/downed states, or friendly fire rules.
-- AI bots that fill empty player slots.
 - Mobile/touch or gamepad support.
 - A height/Z axis (jumping, platforms, vertical combat).
 - Replays, killcams, or free-camera spectator tools.
@@ -103,15 +102,16 @@ Open server URL
 ### 3.2 Rules
 
 - **Mode:** solo free-for-all. No teams in v1.
-- **Players:** 2 minimum to start; 16 default maximum (server-configurable up to 32; 16 is the performance target).
+- **Players:** 2 participants minimum to start (humans plus server bots); 16 default maximum including bots (server-configurable up to 32; 16 is the performance target).
 - **Host:** the first connected player in the lobby. Host starts the match. If the host leaves, host passes to the next connected player.
-- **Start:** the host may start once at least the minimum number of players is present. No ready-check gate in v1. Only connected players are included in the match; disconnected lobby players are removed when the match starts.
+- **Bots:** the server can fill empty slots with bot players. The default is 3 bots (`--bots` / `BRR_BOTS`), capped to `maxPlayers - 1`; the host can change the count from the web lobby with a stepper/input. Effective bots are clamped to `maxPlayers - connectedHumans`, so bots never take a human slot. Bots use normal spawns, movement, combat, loot, abilities, NPC interaction, zone rules, placement, and results, and are labeled `BOT <name>`.
+- **Start:** the host may start once at least the minimum number of participants is present, counting bots. No ready-check gate in v1. Connected humans and the effective bots are included in the match; disconnected lobby players are removed when the match starts.
 - **Countdown:** 5 seconds. The map is generated during the countdown from the match seed. Players cannot move or fire until the match starts.
 - **Spawning:** each player spawns at a random POI inside the initial safe circle, at least 400 units from other players where the map allows.
 - **Spawn protection:** 2 seconds of damage immunity at spawn, canceled early if the player fires.
 - **No drop phase:** there is no parachute or skydiving sequence.
-- **Elimination:** at 0 HP a player is eliminated. No downed state, no revive, no respawn.
-- **Win condition:** last player alive. If all remaining players die in the same tick, the match is a draw.
+- **Elimination:** at 0 HP a player is eliminated. No downed state, no revive, no respawn. Bots are eliminated by the same rules.
+- **Win condition:** last player alive, including bots. If all remaining players die in the same tick, the match is a draw.
 - **Match cap:** the final zone closes to radius 0, forcing an end; no separate time limit.
 - **Results:** 15 seconds, then the server returns everyone still connected to the lobby for a rematch with a new seed.
 - **New joins during an active match:** rejected. Only reconnecting players with a valid session may resume.
@@ -168,8 +168,9 @@ Between POIs the generator scatters rocks, trees, fences, and small cover. All s
 
 - The client renders only what its camera can see, plus a small margin.
 - The server filters snapshots by interest radius (see ARCHITECTURE.md): **1200 units** for players, NPCs, projectiles, and crates; **900 units** for loot.
-- The minimap shows the player, the current and next safe circles, and POI outlines. It does not reveal enemy positions.
-- There is no fog-of-war overlay on the main view; off-screen entities are simply not sent.
+- The client applies an **800-unit vision radius** around the local player. Players, NPCs, loot, and crates fade out near the edge and are hidden beyond it; the minimap applies the same radius.
+- The minimap shows the player, the current and next safe circles, and POI outlines. It does not reveal enemies outside the vision radius.
+- A radial vignette frames the vision edge; the main camera still renders terrain beyond it.
 
 ---
 
@@ -185,7 +186,7 @@ Between POIs the generator scatters rocks, trees, fences, and small cover. All s
 | Max health | 100 |
 | Max armor | 100 |
 | Starting health / armor | 100 / 0 |
-| Starting weapons | Common Pistol (slot 1), Common Melee (slot 2) |
+| Starting weapons | Common Pistol (gun slot 1), empty gun slot 2, Common Melee (separate always-ready slot) |
 | Starting consumable | 1 Bandage |
 | Starting ammo | 24 light reserve (12 loaded) |
 | Respawn | None |
@@ -215,10 +216,10 @@ Between POIs the generator scatters rocks, trees, fences, and small cover. All s
 | Mouse | Aim |
 | Left mouse | Fire (held for automatic weapons) |
 | `R` | Reload |
-| `E` | Interact / pick up / open crate |
+| `E` or right mouse | Interact / pick up / break crate |
+| `F` | Melee attack |
 | `Q` | Activate equipped active ability |
-| `1` | Equip weapon slot 1 |
-| `2` | Equip weapon slot 2 |
+| `1` / `2` or mouse wheel | Equip gun slot 1 / 2 |
 | `3` | Use consumable |
 | `Tab` | Hold scoreboard |
 | `Esc` | Menu (settings, leave match) |
@@ -232,7 +233,7 @@ Key remapping is not supported in v1.
 ### 6.1 Model
 
 - All ranged weapons fire **server-simulated projectiles**; the client shows predicted muzzle flash and tracers, but hits are authoritative on the server.
-- Melee is a short-range cone check on the server.
+- Melee is a short-range cone check on the server. It is always available on `F` and does not occupy a gun slot.
 - The server enforces fire rate, magazine state, reload state, ammo reserves, and line of sight through projectile collision.
 - There is no hitscan and no lag compensation in v1. High-ping players are at a disadvantage; the 100 ms interpolation buffer favors stability over peek advantage.
 - Projectiles collide with players, NPCs, solid obstacles, and destructible crates.
@@ -240,7 +241,7 @@ Key remapping is not supported in v1.
 
 ### 6.2 Weapons
 
-All lootable weapons can appear at any rarity. The starting Pistol and Melee are Common only and are not part of the loot table.
+Lootable guns and melee upgrades can appear at any rarity. The starting Pistol and Melee are Common only; the Pistol is not part of the loot table.
 
 | Weapon | Ammo | Base damage | Fire rate | Magazine | Reload | Range | Projectile speed | Spread | Pellets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -256,9 +257,9 @@ All lootable weapons can appear at any rarity. The starting Pistol and Melee are
 - **Reloading** can be canceled by swapping weapons or firing a different weapon; the reload restarts when the weapon is equipped again.
 - **Auto-reload** starts 0.3 s after a shot empties the magazine, if reserve ammo exists.
 - **Shotgun** pellets are independently simulated with the listed spread.
-- **Melee** hits all valid targets inside the cone; it has no ammo and cannot be reloaded.
+- **Melee** hits valid targets inside the cone, including crates, only when no wall blocks the line to the target; it has no ammo and cannot be reloaded. Its rarity can be upgraded by picking up a better melee weapon, which drops the old one.
 - **Weapon swapping** takes 0.25 s; firing is disabled during the swap.
-- **Drop on death:** equipped weapons, reserve ammo, and consumables drop as loot. Abilities are lost.
+- **Drop on death:** equipped guns, non-common melee upgrades, reserve ammo, and consumables drop as loot. Abilities are lost.
 
 ### 6.3 Rarity modifiers
 
@@ -294,7 +295,8 @@ Magazine sizes round to the nearest integer. Rarity is always indicated by color
 
 | Slot | Capacity | Rules |
 | --- | --- | --- |
-| Weapon slots | 2 | Pickups fill an empty slot, otherwise replace the currently active slot; the replaced weapon drops |
+| Gun slots | 2 | A better copy of an equipped gun replaces that slot; otherwise pickups fill an empty slot, then replace the active slot. The replaced weapon drops |
+| Melee slot | Always available | Separate from gun slots; a better melee pickup replaces it and drops the old melee |
 | Consumable slot | 1 type, up to 3 | Picking a different type swaps; the old stack drops |
 | Active ability | 1 | Filled by powerup drops |
 | Passive abilities | 2 | Filled by powerup drops |
@@ -304,15 +306,15 @@ Magazine sizes round to the nearest integer. Rarity is always indicated by color
 
 - **Floor loot:** weapons, ammo, consumables, and armor plates at POIs. Armor plates restore 25 armor instantly on pickup and do not use the consumable slot.
 - **Crates:** destructible containers with 100 HP. Breaking one drops 1–2 items. Crates never drop powerups.
-- **NPC drops:** weapons, consumables, and powerups. Powerups come **only** from NPCs (see §8).
+- **NPC drops:** weapons, consumables, and powerups. Powerups originate from NPCs (see §8); swapping an ability drops the old one.
 - **Player deaths:** equipped weapons, ammo, and consumables drop; abilities do not.
 
 ### 7.3 Pickup rules
 
 - Ammo and armor plates are picked up automatically within 48 units if the player can benefit from them.
-- Weapons, consumables, and powerups require `E` within 48 units.
+- Weapons, consumables, and powerups require `E` (or right mouse) within 48 units.
 - Dropped loot (from crates, NPCs, or player deaths) is pickup-locked to the player who caused the drop for the first 2 seconds, preventing instant theft; after that it is free-for-all. Floor loot is not locked.
-- A player with full relevant slots cannot pick up the item and sees a "slots full" prompt.
+- Weapons fill an empty slot first; when both are full, a pickup replaces the active slot. Upgrading a non-active same-weapon slot does not switch the active slot.
 
 ### 7.4 Rarity distribution by phase
 
@@ -361,9 +363,9 @@ Weights are relative; the server rolls each loot spawn independently.
 
 NPCs use a server-side state machine: idle → patrol → chase → attack → reposition.
 
-- **Grunt:** chases the nearest player within aggro range, attacks in melee, avoids solid obstacles with simple steering.
+- **Grunt:** chases the nearest player within aggro range, attacks in melee only with line of sight, avoids solid obstacles with simple steering.
 - **Spitter:** maintains range, strafes, fires projectiles with a short telegraph.
-- **Brute:** slow chase, heavy melee with knockback, briefly winds up before attacking.
+- **Brute:** slow chase, heavy melee with knockback, briefly winds up before attacking; losing line of sight cancels the windup.
 - NPCs do not coordinate, flank, or use abilities.
 - NPCs prefer players over other NPCs and do not fight each other.
 - NPCs use the same collision and projectile rules as players.
@@ -385,10 +387,11 @@ Each roll is independent. Powerup drops are the only source of abilities.
 ### 9.1 Loadout rules
 
 - **Slots:** 1 active ability, 2 passive abilities.
-- **Acquisition:** pressing `E` within 48 units of a powerup. Powerups are dropped only by NPCs.
+- **Acquisition:** pressing `E` within 48 units of a powerup. Powerups drop from NPCs; a swapped-out ability is also dropped for pickup.
 - **Auto-fill:** a powerup fills a matching empty slot.
 - **Duplicates:** picking up a duplicate upgrades the ability from level 1 to level 2. A level-2 duplicate cannot be picked up.
-- **Full slots:** if no matching slot is free and the ability is not an upgradeable duplicate, the player cannot pick it up.
+- **Full slots:** a different active ability replaces the current active; a different passive replaces the lowest-level passive (oldest on a tie). The replaced ability drops with its level preserved.
+- **HUD:** the ability panel shows the active ability's level; passive labels include their levels.
 - **Persistence:** abilities last until the match ends or the player is eliminated. They are not dropped on death.
 - **Presentation:** active powerups glow cyan; passive powerups glow amber. Icons and labels accompany color.
 
@@ -444,6 +447,7 @@ Total zone schedule: **550 seconds** (about 9 minutes 10 seconds), plus the 5-se
 ### 10.2 Rules
 
 - The initial center is randomly placed in the central 50% of the map. Each next circle is sampled so it lies fully inside the previous circle.
+- The zone is inactive during the opening 120-second wait: no boundary is shown, no damage is applied, and bots ignore it. The first circle becomes active when phase 1 shrinking starts.
 - During the wait phase the current safe circle is static and the next circle is shown as an outline.
 - During the shrink phase the safe circle interpolates linearly to the next circle.
 - Damage ticks once per second while outside the safe circle.
@@ -507,7 +511,7 @@ After 15 seconds, all connected players return to the lobby. The host may start 
 | Menu | Game title, server name, player count, name field, optional password field, Join button, server version, connection status |
 | Lobby | Player list with host marker and colors, host Start button, seed display, chat, settings, leave |
 | Countdown | Map loading progress, 5-second countdown, controls reminder |
-| Game HUD | Health, armor, overshield, weapon/ammo, consumable, active/passive abilities, minimap, zone timer, players alive, kill feed, ping/FPS |
+| Game HUD | Health/shield bars, centered loadout with gun slots, melee, consumable, ability, passives, minimap, zone timer, players alive, kill feed, ping/FPS, vision-limited entities, crate health |
 | Scoreboard | Hold `Tab`: name, kills, NPC kills, damage, alive/spectating |
 | Spectator | Followed player, cycle controls, match state, chat read-only |
 | Results | Winner, placement table, stats, rematch countdown |
@@ -571,8 +575,8 @@ After 15 seconds, all connected players return to the lobby. The host may start 
 | --- | --- |
 | FR-01 | The server serves the built client and the WebSocket on a single HTTP port. |
 | FR-02 | Players join by opening the server URL; no manual server-address entry is required. |
-| FR-03 | The lobby lists connected players, marks the host, and lets the host start a match when the minimum player count is met. |
-| FR-04 | A match supports up to the configured maximum (default 16) in solo free-for-all. |
+| FR-03 | The lobby lists connected players, marks the host, and lets the host start a match when the minimum participant count (humans plus bots) is met. |
+| FR-04 | A match supports up to the configured maximum (default 16, including bots) in solo free-for-all. |
 | FR-05 | The server is authoritative for movement, combat, loot, NPCs, abilities, and the zone. |
 | FR-06 | The map is generated deterministically from a seed shared by server and client; a hash mismatch aborts the match with a clear error. |
 | FR-07 | The zone advances through five configured phases with shrinking circles and escalating damage. |
@@ -589,6 +593,7 @@ After 15 seconds, all connected players return to the lobby. The host may start 
 | FR-18 | The client shows clear errors for version mismatch, full server, wrong password, session expiry, and lost connection. |
 | FR-19 | The server shuts down gracefully on SIGINT/SIGTERM, closing sockets with a reason. |
 | FR-20 | No accounts, database, or persistent player data exist in v1. |
+| FR-21 | The host can set the bot count from the web lobby, and the server fills available slots with AI-controlled players that count toward the minimum, win condition, and results. |
 
 ---
 
@@ -626,6 +631,7 @@ After 15 seconds, all connected players return to the lobby. The host may start 
 | AC-09 | Version mismatch, server full, wrong password, session expiry, and host migration all show correct UI and recover without a restart. |
 | AC-10 | A player can disconnect mid-match and reconnect within 45 seconds to resume; after elimination, resume is refused. |
 | AC-11 | The README, SPEC, ARCHITECTURE, and PROTOCOL documents are mutually consistent, all cross-links resolve, and open questions are explicitly listed. |
+| AC-12 | A solo host can set a bot count in the lobby, start a match at the minimum, see bots move/fight/loot/enter the zone, and receive bot-labeled results; non-hosts cannot change the bot count. |
 
 ---
 
@@ -635,8 +641,9 @@ These values are the starting point for playtesting and live in server/shared co
 
 | Parameter | Default |
 | --- | --- |
-| Max players | 16 |
-| Min players | 2 |
+| Max players | 16 (includes bots) |
+| Min players | 2 (includes bots) |
+| Bots | 3 default (capped to `maxPlayers - 1`; host-adjustable 0 to `maxPlayers - 1`) |
 | Countdown | 5 s |
 | Results duration | 15 s |
 | Reconnect grace | 45 s |
@@ -668,7 +675,7 @@ Non-blocking for v1:
 - Art direction beyond procedural vector shapes.
 - Whether teams/duos become the primary mode after v1.
 - Timing and design of the Z-axis (jumping, platforms, vertical abilities).
-- Whether AI bots should fill matches for small groups.
+- Bot difficulty, personality, and navigation tuning after playtests.
 - Multiple concurrent matches and a server browser.
 - Binary/delta networking and lag compensation for larger player counts.
 - Meta-progression or cosmetic unlocks.

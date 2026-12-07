@@ -1,4 +1,4 @@
-export const APP_NAME = "Battle Royale Roguelike";
+export const APP_NAME = "Battle Rogueyale";
 export const APP_VERSION = "0.1.0";
 export const PROTOCOL_VERSION = 1;
 
@@ -7,6 +7,7 @@ export const DEFAULT_PORT = 8080;
 export const DEFAULT_MAX_PLAYERS = 16;
 export const ABSOLUTE_MAX_PLAYERS = 32;
 export const MIN_PLAYERS = 2;
+export const MAX_BOTS = ABSOLUTE_MAX_PLAYERS - 1;
 
 export const NAME_MIN_LENGTH = 2;
 export const NAME_MAX_LENGTH = 16;
@@ -23,7 +24,7 @@ export const MAX_SESSION_TOKEN_LENGTH = 128;
 export const MAX_SEED = 0xffffffff;
 export const DEFAULT_CONNECTION_LIMIT = 64;
 export const MAX_CONNECTION_LIMIT = 1024;
-export const DEFAULT_SERVER_NAME = "BRR Server";
+export const DEFAULT_SERVER_NAME = "Rogueyale Server";
 export const SERVER_NAME_MAX_LENGTH = 48;
 export const MAX_ACTIONS = 4;
 export const MAX_CONNECTIONS_PER_IP = 4;
@@ -44,8 +45,10 @@ export const PLAYER_SPEED = 220;
 export const PLAYER_ACCELERATION = 2_000;
 export const PLAYER_MAX_SPEED_MODIFIER = 0.3;
 export const CRATE_RADIUS = 20;
+export const CRATE_MAX_HP = 100;
 export const INTEREST_RADIUS = 1200;
 export const LOOT_INTEREST_RADIUS = 900;
+export const VISION_RADIUS = 800;
 export const RECONNECT_GRACE_MS = 45_000;
 export const COUNTDOWN_MS = 5_000;
 export const RESULTS_MS = 15_000;
@@ -147,6 +150,7 @@ export type RateLimitedMessageType =
   | "ping"
   | "spectate"
   | "start_match"
+  | "set_bots"
   | "set_name";
 
 export const MESSAGE_RATE_LIMITS: Record<
@@ -158,6 +162,7 @@ export const MESSAGE_RATE_LIMITS: Record<
   ping: { limit: 1, windowMs: 1_000 },
   spectate: { limit: 5, windowMs: 1_000 },
   start_match: { limit: 2, windowMs: 5_000 },
+  set_bots: { limit: 3, windowMs: 1_000 },
   set_name: { limit: 1, windowMs: 5_000 },
 };
 

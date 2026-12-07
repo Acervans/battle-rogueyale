@@ -294,6 +294,9 @@ export class Gateway {
       case "start_match":
         this.handleStartMatch(session);
         break;
+      case "set_bots":
+        this.handleSetBots(session, message.count);
+        break;
       case "ping":
         this.handlePing(session, message);
         break;
@@ -470,7 +473,7 @@ export class Gateway {
       this.sendError(
         session,
         "NOT_ENOUGH_PLAYERS",
-        `At least ${this.config.minPlayers} players are required.`,
+        `At least ${this.config.minPlayers} players are required. Connect another player or add bots.`,
         false,
       );
       return;
@@ -480,6 +483,27 @@ export class Gateway {
     if (!result.ok) {
       this.sendError(session, result.code, result.message, false);
     }
+  }
+
+  private handleSetBots(session: Session, count: number): void {
+    if (session.playerId === null) return;
+
+    if (session.playerId !== this.lobby.hostId) {
+      this.sendError(session, "NOT_HOST", "Only the host can change bots.", false);
+      return;
+    }
+
+    if (this.lobby.matchState !== "lobby") {
+      this.sendError(session, "WRONG_STATE", "Bots can only be changed in the lobby.", false);
+      return;
+    }
+
+    this.lobby.setBotCount(count);
+    this.broadcastLobbyState();
+    this.log.info(
+      { playerId: session.playerId, bots: this.lobby.botCount },
+      "lobby bot count changed",
+    );
   }
 
   private handleChat(session: Session, rawText: string): void {

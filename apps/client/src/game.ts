@@ -2,15 +2,19 @@ import Phaser from "phaser";
 
 import { audio } from "./audio";
 import {
+  CRATE_MAX_HP,
   CRATE_RADIUS,
   INPUT_BUTTON_FIRE,
   NPC_DEFINITIONS,
+  VISION_RADIUS,
   abilityName,
   isActiveAbilityId,
   PLAYER_COLORS,
   PLAYER_RADIUS,
   RARITY_DEFINITIONS,
   WEAPON_DEFINITIONS,
+  segmentCircleHit,
+  segmentRectHit,
   type CollisionWorld,
   type EventsMessage,
   type GameEvent,
@@ -48,7 +52,14 @@ interface RemotePlayer extends PlayerVisual {
   targetX: number;
   targetY: number;
   targetA: number;
+  alive: boolean;
   queue: Array<{ x: number; y: number; a: number; at: number }>;
+}
+
+interface CrateVisual {
+  container: Phaser.GameObjects.Container;
+  hpBack: Phaser.GameObjects.Rectangle;
+  hpBar: Phaser.GameObjects.Rectangle;
 }
 
 export interface GameSessionOptions {
@@ -93,6 +104,7 @@ class ArenaScene extends Phaser.Scene {
     ability: Phaser.Input.Keyboard.Key;
     swap1: Phaser.Input.Keyboard.Key;
     swap2: Phaser.Input.Keyboard.Key;
+    melee: Phaser.Input.Keyboard.Key;
     consumable: Phaser.Input.Keyboard.Key;
   } | null = null;
   private inputAccumulator = 0;
@@ -100,8 +112,13 @@ class ArenaScene extends Phaser.Scene {
   private clientTick = 0;
   private pendingActions: InputAction[] = [];
   private readonly lootVisuals = new Map<number, Phaser.GameObjects.Container>();
-  private readonly crateVisuals = new Map<number, Phaser.GameObjects.Container>();
+  private readonly crateVisuals = new Map<number, CrateVisual>();
+  private readonly crateSnapshotIds = new Set<number>();
   private zoneGraphics: Phaser.GameObjects.Graphics | null = null;
+  private visionRing: Phaser.GameObjects.Graphics | null = null;
+  private localUseRing: Phaser.GameObjects.Graphics | null = null;
+  private localUseText: Phaser.GameObjects.Text | null = null;
+  private lastWheelSwapAt = 0;
   private minimapStatic: Phaser.GameObjects.Graphics | null = null;
   private minimapDynamic: Phaser.GameObjects.Graphics | null = null;
   private debugText: Phaser.GameObjects.Text | null = null;
@@ -134,6 +151,7 @@ class ArenaScene extends Phaser.Scene {
 
     this.drawMap(map);
     this.zoneGraphics = this.add.graphics().setDepth(5);
+    this.visionRing = this.add.graphics().setDepth(4);
     this.createCrateVisuals(map);
     this.createMinimap(map);
 
@@ -158,6 +176,7 @@ class ArenaScene extends Phaser.Scene {
         ability: Phaser.Input.Keyboard.KeyCodes.Q,
         swap1: Phaser.Input.Keyboard.KeyCodes.ONE,
         swap2: Phaser.Input.Keyboard.KeyCodes.TWO,
+        melee: Phaser.Input.Keyboard.KeyCodes.F,
         consumable: Phaser.Input.Keyboard.KeyCodes.THREE,
       }) as typeof this.keys;
     }
@@ -165,7 +184,12 @@ class ArenaScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       const self = this.snapshot?.self;
-      if (!self || self.alive || self.spectating === null) return;
+      if (!self) return;
+      if (pointer.rightButtonDown() && self.alive) {
+        this.queueAction("interact");
+        return;
+      }
+      if (self.alive || self.spectating === null) return;
       const world = pointer.positionToCamera(this.cameras.main) as Phaser.Math.Vector2;
       let bestId: number | null = null;
       let bestDistance = PLAYER_RADIUS * 2.6;
@@ -178,6 +202,24 @@ class ArenaScene extends Phaser.Scene {
       }
       if (bestId !== null) this.config?.sendSpectate(bestId);
     });
+    this.input.on(
+      "wheel",
+      (
+        _pointer: Phaser.Input.Pointer,
+        _objects: Phaser.GameObjects.GameObject[],
+        _deltaX: number,
+        deltaY: number,
+      ) => {
+        const self = this.snapshot?.self;
+        if (!self?.alive || deltaY === 0) return;
+        const now = performance.now();
+        if (now - this.lastWheelSwapAt < 120) return;
+        const otherSlot = self.slot === 1 ? 2 : 1;
+        if (!self.weapons[otherSlot - 1]) return;
+        this.lastWheelSwapAt = now;
+        this.queueAction(otherSlot === 1 ? "swap1" : "swap2");
+      },
+    );
     if (config.showFps || new URLSearchParams(window.location.search).has("debug")) {
       this.debugText = this.add
         .text(12, 12, "", {
@@ -203,6 +245,9 @@ class ArenaScene extends Phaser.Scene {
     this.applyRemotes(snapshot);
     this.applyNpcs(snapshot.npcs);
     this.applyLoot(snapshot.loot);
+    this.crateSnapshotIds.clear();
+    for (const crate of snapshot.crates) this.crateSnapshotIds.add(crate.id);
+    this.updateCrateHealth(snapshot);
     this.drawZone(snapshot);
   }
 
@@ -245,6 +290,9 @@ class ArenaScene extends Phaser.Scene {
       this.localVisual.aimLine.rotation = this.localAim;
     }
 
+    this.updateVision();
+    this.updateLocalUse();
+
     const now = performance.now();
     const lerp = 1 - Math.exp(-REMOTE_LERP * dt);
     for (const remote of this.remotes.values()) {
@@ -264,6 +312,30 @@ class ArenaScene extends Phaser.Scene {
         remote.targetA,
         10 * dt,
       );
+      const alpha = this.visionAlpha(remote.container.x, remote.container.y) *
+        (remote.alive ? 1 : 0.3);
+      remote.container.setAlpha(alpha);
+      remote.container.setVisible(alpha > 0.01);
+    }
+
+    for (const visual of this.npcVisuals.values()) {
+      const alpha = this.visionAlpha(visual.container.x, visual.container.y);
+      visual.container.setAlpha(alpha);
+      visual.container.setVisible(alpha > 0.01);
+    }
+
+    for (const container of this.lootVisuals.values()) {
+      const alpha = this.visionAlpha(container.x, container.y);
+      container.setAlpha(alpha);
+      container.setVisible(alpha > 0.01);
+    }
+
+    for (const [id, visual] of this.crateVisuals) {
+      const alpha = this.crateSnapshotIds.has(id)
+        ? this.visionAlpha(visual.container.x, visual.container.y)
+        : 0;
+      visual.container.setAlpha(alpha);
+      visual.container.setVisible(alpha > 0.01);
     }
 
     this.updateMinimap();
@@ -307,7 +379,7 @@ class ArenaScene extends Phaser.Scene {
       case "crate_break": {
         this.showBurst(event.x, event.y, 0xffd166);
         const visual = this.crateVisuals.get(event.id);
-        visual?.destroy();
+        visual?.container.destroy();
         this.crateVisuals.delete(event.id);
         if (this.collisionWorld?.crates) {
           this.collisionWorld = {
@@ -324,7 +396,10 @@ class ArenaScene extends Phaser.Scene {
 
   private showShot(event: Extract<GameEvent, { k: "shot" }>): void {
     const definition = WEAPON_DEFINITIONS[event.w];
-    const length = Math.min(definition.range, 900);
+    const maxLength = Math.min(definition.range, 900);
+    const length = definition.melee
+      ? maxLength
+      : this.tracerLength(event.x, event.y, event.a, maxLength);
     const color = definition.melee ? 0xffd166 : 0xfff0b3;
 
     const tracer = this.add
@@ -349,6 +424,28 @@ class ArenaScene extends Phaser.Scene {
       duration: 100,
       onComplete: () => flash.destroy(),
     });
+  }
+
+  private tracerLength(x: number, y: number, angle: number, maxLength: number): number {
+    if (!this.collisionWorld || maxLength <= 0) return maxLength;
+    const bx = x + Math.cos(angle) * maxLength;
+    const by = y + Math.sin(angle) * maxLength;
+    let best = 1;
+
+    for (const obstacle of this.collisionWorld.obstacles) {
+      const hit =
+        obstacle.kind === "rect"
+          ? segmentRectHit(x, y, bx, by, obstacle.x, obstacle.y, obstacle.w, obstacle.h)
+          : segmentCircleHit(x, y, bx, by, obstacle.x, obstacle.y, obstacle.r);
+      if (hit && hit.t < best) best = hit.t;
+    }
+
+    for (const crate of this.collisionWorld.crates ?? []) {
+      const hit = segmentCircleHit(x, y, bx, by, crate.x, crate.y, CRATE_RADIUS);
+      if (hit && hit.t < best) best = hit.t;
+    }
+
+    return maxLength * Math.max(0, best);
   }
 
   private showHit(event: Extract<GameEvent, { k: "hit" }>): void {
@@ -437,14 +534,17 @@ class ArenaScene extends Phaser.Scene {
     });
   }
 
+  private queueAction(action: InputAction): void {
+    if (this.pendingActions.includes(action)) return;
+    if (this.pendingActions.length < 4) this.pendingActions.push(action);
+  }
+
   private queueActions(): void {
     const keys = this.keys;
     if (!keys) return;
 
     const queue = (action: InputAction, key: Phaser.Input.Keyboard.Key): void => {
-      if (Phaser.Input.Keyboard.JustDown(key) && !this.pendingActions.includes(action)) {
-        if (this.pendingActions.length < 4) this.pendingActions.push(action);
-      }
+      if (Phaser.Input.Keyboard.JustDown(key)) this.queueAction(action);
     };
 
     if (Phaser.Input.Keyboard.JustDown(keys.reload)) audio.play("reload");
@@ -453,7 +553,74 @@ class ArenaScene extends Phaser.Scene {
     queue("ability", keys.ability);
     queue("swap1", keys.swap1);
     queue("swap2", keys.swap2);
+    queue("melee", keys.melee);
     queue("consumable", keys.consumable);
+  }
+
+  private visionAlpha(x: number, y: number): number {
+    if (!this.local || !this.snapshot?.self.alive) return 1;
+    const distance = Math.hypot(x - this.local.x, y - this.local.y);
+    const fadeStart = VISION_RADIUS * 0.78;
+    if (distance <= fadeStart) return 1;
+    return Math.max(0, Math.min(1, 1 - (distance - fadeStart) / (VISION_RADIUS - fadeStart)));
+  }
+
+  private updateVision(): void {
+    const graphics = this.visionRing;
+    if (!graphics) return;
+    graphics.clear();
+    if (!this.local || !this.snapshot?.self.alive) return;
+    graphics.lineStyle(1, 0x6ee7ff, 0.09);
+    graphics.strokeCircle(this.local.x, this.local.y, VISION_RADIUS);
+    graphics.lineStyle(1, 0x6ee7ff, 0.035);
+    graphics.strokeCircle(this.local.x, this.local.y, VISION_RADIUS - 18);
+  }
+
+  private updateLocalUse(): void {
+    const use = this.snapshot?.self.use;
+    if (!use || !this.local || !this.snapshot?.self.alive) {
+      this.localUseRing?.clear();
+      this.localUseText?.setVisible(false);
+      return;
+    }
+
+    const now = Date.now();
+    const duration = Math.max(1, use.endsAt - use.startedAt);
+    const progress = Math.max(0, Math.min(1, (now - use.startedAt) / duration));
+    const color = use.effect === "heal" ? 0x69db7c : 0x6ea8ff;
+
+    if (!this.localUseRing) this.localUseRing = this.add.graphics().setDepth(22);
+    const ring = this.localUseRing;
+    ring.clear();
+    ring.lineStyle(4, 0x05070d, 0.65);
+    ring.strokeCircle(this.local.x, this.local.y, PLAYER_RADIUS + 11);
+    ring.lineStyle(4, color, 0.95);
+    ring.beginPath();
+    ring.arc(
+      this.local.x,
+      this.local.y,
+      PLAYER_RADIUS + 11,
+      -Math.PI / 2,
+      -Math.PI / 2 + Math.PI * 2 * progress,
+    );
+    ring.strokePath();
+
+    if (!this.localUseText) {
+      this.localUseText = this.add
+        .text(0, 0, "", {
+          fontFamily: "ui-monospace, monospace",
+          fontSize: "11px",
+          color: "#f4f8ff",
+          stroke: "#05070d",
+          strokeThickness: 4,
+        })
+        .setOrigin(0.5)
+        .setDepth(23);
+    }
+    this.localUseText
+      .setPosition(this.local.x, this.local.y - PLAYER_RADIUS - 30)
+      .setText(`${use.id.replaceAll("_", " ")} ${Math.round(progress * 100)}%`)
+      .setVisible(true);
   }
 
   private applyLocal(self: SelfState): void {
@@ -505,6 +672,7 @@ class ArenaScene extends Phaser.Scene {
           targetX: player.x,
           targetY: player.y,
           targetA: player.a,
+          alive: player.alive,
           queue: [],
         };
         remote.container.setPosition(player.x, player.y);
@@ -512,9 +680,9 @@ class ArenaScene extends Phaser.Scene {
         this.remotes.set(player.id, remote);
       }
 
+      remote.alive = player.alive;
       remote.queue.push({ x: player.x, y: player.y, a: player.a, at: now + REMOTE_BUFFER_MS });
       if (remote.queue.length > 4) remote.queue.shift();
-      remote.container.setAlpha(player.alive ? 1 : 0.3);
     }
 
     for (const [id, remote] of this.remotes) {
@@ -554,6 +722,7 @@ class ArenaScene extends Phaser.Scene {
     if (!graphics) return;
     const zone = snapshot.zone;
     graphics.clear();
+    if (!zone.active) return;
 
     graphics.lineStyle(3, 0xff6b6b, 0.55);
     graphics.strokeCircle(zone.cx, zone.cy, zone.r);
@@ -633,8 +802,30 @@ class ArenaScene extends Phaser.Scene {
           fontStyle: "bold",
         })
         .setOrigin(0.5);
-      container.add([box, mark]);
-      this.crateVisuals.set(crate.id, container);
+      const hpBack = this.add
+        .rectangle(0, CRATE_RADIUS + 7, 40, 5, 0x05070d, 0.8)
+        .setOrigin(0.5)
+        .setVisible(false);
+      const hpBar = this.add
+        .rectangle(-19, CRATE_RADIUS + 7, 38, 3, 0xffd166, 0.95)
+        .setOrigin(0, 0.5)
+        .setVisible(false);
+      container.add([box, mark, hpBack, hpBar]);
+      this.crateVisuals.set(crate.id, { container, hpBack, hpBar });
+    }
+  }
+
+  private updateCrateHealth(snapshot: SnapshotMessage): void {
+    for (const crate of snapshot.crates) {
+      const visual = this.crateVisuals.get(crate.id);
+      if (!visual) continue;
+      const ratio = Math.max(0, Math.min(1, crate.hp / CRATE_MAX_HP));
+      const damaged = ratio < 1 && ratio > 0;
+      visual.hpBack.setVisible(damaged);
+      visual.hpBar.setVisible(damaged);
+      visual.hpBar.setSize(38 * ratio, 3);
+      visual.hpBar.fillColor =
+        ratio > 0.6 ? 0xffd166 : ratio > 0.3 ? 0xffa94d : 0xff6b6b;
     }
   }
 
@@ -697,8 +888,10 @@ class ArenaScene extends Phaser.Scene {
         return `${loot.item} ammo${count}`;
       case "armor":
         return `Armor plate${count}`;
-      case "powerup":
-        return `${isActiveAbilityId(loot.item) ? "Active" : "Passive"}: ${abilityName(loot.item)}`;
+      case "powerup": {
+        const level = loot.lvl ? ` L${loot.lvl}` : "";
+        return `${isActiveAbilityId(loot.item) ? "Active" : "Passive"}: ${abilityName(loot.item)}${level}`;
+      }
       default:
         return `${loot.item.replaceAll("_", " ")}${count}`;
     }
@@ -784,6 +977,14 @@ class ArenaScene extends Phaser.Scene {
 
   private minimapRect(): { x: number; y: number; size: number } {
     const camera = this.cameras.main;
+    if (camera.width < 680) {
+      const size = 96;
+      return {
+        x: camera.width - size - 12,
+        y: camera.height - size - 320,
+        size,
+      };
+    }
     const size = Math.min(150, Math.max(110, Math.min(camera.width, camera.height) * 0.18));
     return {
       x: camera.width - size - 18,
@@ -840,6 +1041,13 @@ class ArenaScene extends Phaser.Scene {
     }
 
     for (const remote of this.remotes.values()) {
+      if (
+        this.local &&
+        Math.hypot(remote.container.x - this.local.x, remote.container.y - this.local.y) >
+          VISION_RADIUS
+      ) {
+        continue;
+      }
       graphics.fillStyle(0xff6b6b, 0.9);
       graphics.fillCircle(
         x + remote.container.x * scale,
@@ -849,6 +1057,13 @@ class ArenaScene extends Phaser.Scene {
     }
 
     for (const visual of this.npcVisuals.values()) {
+      if (
+        this.local &&
+        Math.hypot(visual.container.x - this.local.x, visual.container.y - this.local.y) >
+          VISION_RADIUS
+      ) {
+        continue;
+      }
       graphics.fillStyle(0xffa94d, 0.9);
       graphics.fillCircle(
         x + visual.container.x * scale,
@@ -858,7 +1073,7 @@ class ArenaScene extends Phaser.Scene {
     }
 
     const zone = this.snapshot?.zone;
-    if (zone) {
+    if (zone?.active) {
       graphics.lineStyle(1, 0xff6b6b, 0.85);
       graphics.strokeCircle(x + zone.cx * scale, y + zone.cy * scale, Math.max(1, zone.r * scale));
       if (zone.phase < 5 && zone.nr < zone.r) {

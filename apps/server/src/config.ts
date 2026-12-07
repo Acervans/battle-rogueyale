@@ -36,6 +36,7 @@ export interface ServerConfig {
   serverName: string;
   maxPlayers: number;
   minPlayers: number;
+  bots: number;
   password: string | null;
   seed: number | null;
   logLevel: LogLevel;
@@ -192,6 +193,7 @@ export function parseServerConfig(
         name: { type: "string" },
         "max-players": { type: "string" },
         "min-players": { type: "string" },
+        "bots": { type: "string" },
         password: { type: "string" },
         seed: { type: "string" },
         "log-level": { type: "string" },
@@ -240,6 +242,14 @@ export function parseServerConfig(
     maxPlayers,
   );
 
+  const configuredBots = values.bots ?? envValue(env, "BRR_BOTS");
+  const bots = parseInteger(
+    configuredBots ?? String(Math.min(3, Math.max(0, maxPlayers - 1))),
+    "Bots",
+    0,
+    Math.max(0, maxPlayers - 1),
+  );
+
   const password = parsePassword(values.password ?? env.BRR_PASSWORD);
 
   const seedRaw = values.seed ?? envValue(env, "BRR_SEED");
@@ -280,6 +290,7 @@ export function parseServerConfig(
     serverName,
     maxPlayers,
     minPlayers,
+    bots,
     password,
     seed,
     logLevel,
@@ -324,6 +335,7 @@ Options:
       --name <name>          Server name shown in the client. Default: ${DEFAULT_SERVER_NAME}
       --max-players <n>      Player cap, ${MIN_PLAYERS}-${ABSOLUTE_MAX_PLAYERS}. Default: ${DEFAULT_MAX_PLAYERS}
       --min-players <n>      Match start threshold. Default: ${MIN_PLAYERS}
+      --bots <n>             Bots selected in the lobby by default. Default: 3 (capped to max players - 1)
       --password <password>  Optional join password. Default: disabled
       --seed <uint32>        Fixed match seed. Default: random
       --log-level <level>    fatal, error, warn, info, debug, trace, silent. Default: info
@@ -333,7 +345,7 @@ Options:
 
 Environment:
   BRR_HOST, BRR_PORT, BRR_SERVER_NAME, BRR_MAX_PLAYERS, BRR_MIN_PLAYERS,
-  BRR_PASSWORD, BRR_SEED, BRR_LOG_LEVEL, BRR_TRUST_PROXY,
+  BRR_BOTS, BRR_PASSWORD, BRR_SEED, BRR_LOG_LEVEL, BRR_TRUST_PROXY,
   BRR_ALLOWED_ORIGINS, BRR_CONNECTION_LIMIT, BRR_CLIENT_DIR, BRR_BUILD
 
 Examples:

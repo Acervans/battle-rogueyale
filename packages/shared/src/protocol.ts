@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   BUILD_MAX_LENGTH,
   MAX_ACTIONS,
+  MAX_BOTS,
   MAX_CHAT_LENGTH,
   MAX_NAME_RAW_LENGTH,
   MAX_SESSION_TOKEN_LENGTH,
@@ -16,6 +17,7 @@ export const ALLOWED_ACTIONS = [
   "ability",
   "swap1",
   "swap2",
+  "melee",
   "consumable",
 ] as const;
 export type InputAction = (typeof ALLOWED_ACTIONS)[number];
@@ -46,6 +48,11 @@ export const setNameMessageSchema = z.object({
 
 export const startMatchMessageSchema = z.object({
   type: z.literal("start_match"),
+});
+
+export const setBotsMessageSchema = z.object({
+  type: z.literal("set_bots"),
+  count: z.number().int().min(0).max(MAX_BOTS),
 });
 
 export const inputMessageSchema = z.object({
@@ -79,6 +86,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   helloMessageSchema,
   setNameMessageSchema,
   startMatchMessageSchema,
+  setBotsMessageSchema,
   inputMessageSchema,
   spectateMessageSchema,
   chatMessageSchema,
@@ -89,6 +97,7 @@ export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export type HelloMessage = z.infer<typeof helloMessageSchema>;
 export type SetNameMessage = z.infer<typeof setNameMessageSchema>;
 export type StartMatchMessage = z.infer<typeof startMatchMessageSchema>;
+export type SetBotsMessage = z.infer<typeof setBotsMessageSchema>;
 export type InputMessage = z.infer<typeof inputMessageSchema>;
 export type SpectateMessage = z.infer<typeof spectateMessageSchema>;
 export type ChatRequestMessage = z.infer<typeof chatMessageSchema>;
@@ -133,6 +142,8 @@ export interface LobbyState {
   hostId: number | null;
   minPlayers: number;
   maxPlayers: number;
+  bots: number;
+  maxBots: number;
   canStart: boolean;
   countdownEndsAt: number | null;
   players: LobbyPlayerView[];
@@ -147,6 +158,7 @@ export interface MatchResume {
   tickRate: number;
   snapshotRate: number;
   worldSize: number;
+  players: MatchPlayer[];
 }
 
 export interface WelcomeMessage {
@@ -180,6 +192,7 @@ export interface MatchPlayer {
   id: number;
   name: string;
   colorIndex: number;
+  bot: boolean;
 }
 
 export interface MatchConfig {
@@ -245,6 +258,7 @@ export interface SelfState {
   slot: 1 | 2;
   spectating: number | null;
   weapons: [WeaponState | null, WeaponState | null];
+  melee: Rarity | null;
   cons: { id: string; count: number } | null;
   use: ConsumableUse | null;
   ab: AbilityState;
@@ -259,6 +273,7 @@ export interface PlayerView {
   a: number;
   ci: number;
   name: string;
+  bot: boolean;
   alive: boolean;
   w: WeaponId | null;
   stats: { kills: number; npcKills: number; damage: number };
@@ -296,6 +311,7 @@ export interface LootView {
   item: string;
   r: Rarity | null;
   n: number | null;
+  lvl: number | null;
   x: number;
   y: number;
 }
@@ -303,6 +319,7 @@ export interface LootView {
 export interface ZoneView {
   phase: number;
   mode: ZoneMode;
+  active: boolean;
   cx: number;
   cy: number;
   r: number;
@@ -362,6 +379,7 @@ export interface EventsMessage {
 export interface MatchResult {
   playerId: number;
   name: string;
+  bot: boolean;
   placement: number;
   kills: number;
   npcKills: number;

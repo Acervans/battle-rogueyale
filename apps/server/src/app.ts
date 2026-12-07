@@ -84,6 +84,7 @@ export async function buildServer(
   const lobby = new Lobby({
     minPlayers: config.minPlayers,
     maxPlayers: config.maxPlayers,
+    bots: config.bots,
   });
 
   app.addHook("onSend", async (request, reply, payload) => {
